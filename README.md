@@ -360,6 +360,7 @@ si4732_ssb_disable();           // 回到普通 AM
 |---|---|
 | I2C 扫描不到 0x11 | SENB 未接地、RST 悬空、上拉缺失、模块没供电 |
 | 芯片时有时无 / 偶发 NACK | **INT（3 脚）悬空或被上拉** → 外部 10 kΩ 下拉到 GND；**SDA 只有内部上拉** → 外部加 10 kΩ 到 3V3 |
+| 冷启动正常，按 RST 后 `POWER_UP` 失败 | Si4732 没有真正复位（RST 线未接/虚焊），芯片仍在 powerup，`POWER_UP` 返回 ERR；固件已加“先 POWER_DOWN 再重试”兜底，仍建议检查 GPIO4 → RST（9 脚） |
 | 加/拔 INT 后 I2C 完全无响应 | INT 被上拉时芯片采样成 **SPI 模式**；INT 被下拉（0）且 GPO1=0 时进 **3-wire**。2-wire 必须 INT=0、GPO1=1 |
 | 两节 1.5 V 干电池供电不稳定 | 标称 3.0 V，带载跌破 2.7 V；需要稳定 3.3 V（USB/充电宝 + LDO，或 3.7 V 锂电 + LDO） |
 | 频率整体偏移 | RCLK 没输出或 `REFCLK_FREQ` 没设成 32768 |

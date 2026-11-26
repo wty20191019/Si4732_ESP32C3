@@ -459,6 +459,28 @@ static esp_err_t si4732_power_up_once(si4732_band_t band, bool crystal)
 }
 
 /**
+ * @brief 强制发送 POWER_DOWN（不检查软件状态，不等待 CTS）
+ *
+ * 用于 ESP32 热复位后 Si4732 仍处于 powerup 的情况：
+ * 此时再发 POWER_UP 会被芯片拒绝（ERR），必须先 POWER_DOWN。
+ * 如果 RST 线正常，芯片已经在 powerdown，这次写会 NACK，忽略即可。
+ */
+static void si4732_force_power_down(void)
+{
+    const uint8_t cmd[1] = { CMD_POWER_DOWN };
+
+    if (board_i2c_lock(pdMS_TO_TICKS(200)) == ESP_OK) {
+        (void)si4732_write_locked(cmd, sizeof(cmd));
+        board_i2c_unlock();
+    }
+
+    s_powered = false;
+    s_ssb_active = false;
+    s_tuned = false;
+    vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+/**
  * @brief 上电，并在外部 RCLK / 板载晶振之间自动重试
  *
  * 很多 Si4732-A10 模块自带 32.768kHz 晶振，此时 RCLK 不能接外部时钟，
@@ -468,6 +490,16 @@ static esp_err_t si4732_power_up_once(si4732_band_t band, bool crystal)
 static esp_err_t si4732_power_up(si4732_band_t band)
 {
     esp_err_t err = si4732_power_up_once(band, s_use_crystal);
+
+    /* 只复位 ESP32、Si4732 没有断电时，芯片仍在 powerup，
+     * POWER_UP 会被拒绝并返回 ERR；先强制 POWER_DOWN 再重试一次。
+     * 这能兜住 RST 线未接/虚焊导致的“热复位不上电”。 */
+    if (err == ESP_ERR_INVALID_RESPONSE) {
+        ESP_LOGW(TAG, "POWER_UP 被拒绝（芯片可能仍在 powerup），强制 POWER_DOWN 后重试；"
+                      "若频繁出现请检查 GPIO4 -> Si4732 RST 接线");
+        si4732_force_power_down();
+        err = si4732_power_up_once(band, s_use_crystal);
+    }
 
     if (err != ESP_OK && SI4732_BOARD_HAS_CRYSTAL) {
         ESP_LOGW(TAG, "按%s时钟模式上电失败，改用%s模式重试",
