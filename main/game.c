@@ -44,6 +44,9 @@ static uint32_t game_rand(void)
     s_rand ^= s_rand << 13;
     s_rand ^= s_rand >> 17;
     s_rand ^= s_rand << 5;
+    if (s_rand == 0) {
+        s_rand = 0x12345678u;
+    }
     return s_rand;
 }
 
