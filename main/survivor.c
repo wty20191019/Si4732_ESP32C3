@@ -85,6 +85,7 @@ static TickType_t s_last_tick;
 
 static int u_dmg, u_rate, u_multi, u_hp, u_lifesteal, u_regen;
 static int u_shieldmax, u_magnet, u_speed, u_pierce, u_crit, u_slow, u_explode;
+static int u_homing;
 
 /* ============================ 工具 ============================ */
 
@@ -109,6 +110,24 @@ static float dist2(float ax, float ay, float bx, float by)
     const float dx = ax - bx;
     const float dy = ay - by;
     return dx * dx + dy * dy;
+}
+
+/* 离指定点最近的敌人（用于子弹追踪），没有返回 -1 */
+static int nearest_enemy_to(float x, float y)
+{
+    int best = -1;
+    float bd = 1e18f;
+    for (int i = 0; i < MAX_EN; i++) {
+        if (!s_en[i].alive) {
+            continue;
+        }
+        const float d = dist2(x, y, s_en[i].x, s_en[i].y);
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return best;
 }
 
 /* ============================ 初始化 ============================ */
@@ -144,6 +163,7 @@ static void survivor_init(void)
 
     u_dmg = u_rate = u_multi = u_hp = u_lifesteal = u_regen = 0;
     u_shieldmax = u_magnet = u_speed = u_pierce = u_crit = u_slow = u_explode = 0;
+    u_homing = 0;
 
     const TickType_t now = xTaskGetTickCount();
     s_start = now;
@@ -371,6 +391,7 @@ static bool card_available(int id)
     case 8:  return u_speed < 5;
     case 9:  return u_pierce < 3;
     case 10: return u_crit < 5;
+    case 13: return u_homing < 3;
     default: return true;
     }
 }
@@ -390,15 +411,16 @@ static int card_stack(int id)
     case 9:  return u_pierce;
     case 10: return u_crit;
     case 11: return u_slow;
-    default: return u_explode;
+    case 12: return u_explode;
+    default: return u_homing;
     }
 }
 
 static void open_cards(void)
 {
-    int avail[13];
+    int avail[14];
     int n = 0;
-    for (int id = 0; id < 13; id++) {
+    for (int id = 0; id < 14; id++) {
         if (card_available(id)) {
             avail[n++] = id;
         }
@@ -432,7 +454,8 @@ static void apply_card(int id)
     case 9:  u_pierce++; break;
     case 10: u_crit++; break;
     case 11: u_slow++; break;
-    default: u_explode++; break;
+    case 12: u_explode++; break;
+    default: u_homing++; break;
     }
 
     s_card_open = false;
@@ -478,10 +501,36 @@ static void survivor_tick(void)
             continue;
         }
 
+        /* 追踪：每帧朝最近敌人转一点角度 */
+        const int bt = nearest_enemy_to(s_bul[b].x, s_bul[b].y);
+        if (bt >= 0) {
+            const float desired = atan2f(s_en[bt].y - s_bul[b].y,
+                                         s_en[bt].x - s_bul[b].x);
+            float cur = atan2f(s_bul[b].vy, s_bul[b].vx);
+            float diff = desired - cur;
+            while (diff > PI_F) {
+                diff -= 2.0f * PI_F;
+            }
+            while (diff < -PI_F) {
+                diff += 2.0f * PI_F;
+            }
+
+            const float max_turn = (10.0f + u_homing * 8.0f) * DEG2RAD;
+            if (diff > max_turn) {
+                diff = max_turn;
+            } else if (diff < -max_turn) {
+                diff = -max_turn;
+            }
+
+            cur += diff;
+            s_bul[b].vx = cosf(cur) * 4.0f;
+            s_bul[b].vy = sinf(cur) * 4.0f;
+        }
+
         s_bul[b].x += s_bul[b].vx;
         s_bul[b].y += s_bul[b].vy;
 
-        if (s_bul[b].y < FIELD_TOP - 2 ||
+        if (s_bul[b].y < FIELD_TOP - 2 || s_bul[b].y > 64.0f ||
             s_bul[b].x < 0 || s_bul[b].x > 127) {
             s_bul[b].alive = false;
             continue;
@@ -696,12 +745,19 @@ static void draw_icon(u8g2_t *u, int id, int cx, int cy)
         u8g2_DrawLine(u, cx - 6, cy - 4, cx + 6, cy + 4);
         u8g2_DrawLine(u, cx - 6, cy + 4, cx + 6, cy - 4);
         break;
-    default:    /* 爆炸 */
+    case 12:    /* 爆炸 */
         for (int i = 0; i < 8; i++) {
             const float a = i * 45.0f * DEG2RAD;
             u8g2_DrawLine(u, cx + (int)(2 * cosf(a)), cy + (int)(2 * sinf(a)),
                           cx + (int)(7 * cosf(a)), cy + (int)(7 * sinf(a)));
         }
+        break;
+    default:    /* 追踪 */
+        u8g2_DrawLine(u, cx - 7, cy + 5, cx - 2, cy + 7);
+        u8g2_DrawLine(u, cx - 2, cy + 7, cx + 3, cy + 4);
+        u8g2_DrawLine(u, cx + 3, cy + 4, cx + 6, cy - 2);
+        u8g2_DrawLine(u, cx + 6, cy - 2, cx + 2, cy - 1);
+        u8g2_DrawLine(u, cx + 6, cy - 2, cx + 4, cy + 2);
         break;
     }
 }
