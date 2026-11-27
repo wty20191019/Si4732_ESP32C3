@@ -10,7 +10,9 @@
 #include "freertos/task.h"
 
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "nvs_flash.h"
 #include "u8g2.h"
 
@@ -1056,7 +1058,7 @@ static void console_help(void)
     ESP_LOGI(TAG, "命令: f101100(FM kHz) a1000(MW) s9700(SW) l200(LW)");
     ESP_LOGI(TAG, "      fm/am/sw/lw 切换波段 | v 状态 | vol40 音量 | mute/mute0/mute1");
     ESP_LOGI(TAG, "      usb/lsb 进入 SSB | ssb0 退出 SSB | bfo150 设置BFO(Hz) | bw0..5 带宽");
-    ESP_LOGI(TAG, "      i2c/diag 扫描总线 | save 立即保存设置 | fw 读取芯片/补丁版本");
+    ESP_LOGI(TAG, "      i2c/diag 扫描总线 | save 立即保存设置 | fw 读取芯片/补丁版本 | mem 内存");
 }
 
 static void console_handle_line(char *line)
@@ -1075,6 +1077,15 @@ static void console_handle_line(char *line)
 
     if (!strcmp(line, "v")) {
         console_print_status();
+        return;
+    }
+
+    if (!strcmp(line, "mem")) {
+        ESP_LOGI(TAG, "内存: free=%lu B, min_free=%lu B, largest=%lu B, internal=%lu B",
+                 (unsigned long)esp_get_free_heap_size(),
+                 (unsigned long)esp_get_minimum_free_heap_size(),
+                 (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                 (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
         return;
     }
 
