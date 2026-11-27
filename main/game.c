@@ -571,124 +571,296 @@ static game_result_t tetris_run(void)
 
 /* ============================ 太空入侵者 ============================ */
 
-#define INV_COLS        4
 #define INV_ROWS        3
+#define INV_MAX_COLS    5
 #define INV_CELL_W      12
 #define INV_CELL_H      9
 #define INV_ALIEN_W     7
 #define INV_ALIEN_H     5
+#define INV_START_Y     14
 #define INV_PLAYER_Y    58
+#define INV_PLAYER_W    7
+#define INV_MAX_AB      3
 
-static bool s_alive[INV_ROWS][INV_COLS];
+#define SHIELD_N        3
+#define SHIELD_W        10
+#define SHIELD_H        6
+#define SHIELD_Y        46
+
+static bool s_alive[INV_ROWS][INV_MAX_COLS];
+static int s_cols;
 static int s_ax, s_ay, s_adir;
 static int s_px2;
 static int s_lives;
 static int s_score2;
+static int s_wave;
 static bool s_i_over;
-static bool s_won;
 static bool s_pbullet;
 static int s_pbx, s_pby;
-static bool s_abullet[3];
-static int s_abx[3], s_aby[3];
-static TickType_t s_last_alien;
-static TickType_t s_last_inv;
-static uint32_t s_alien_ms;
+static bool s_abullet[INV_MAX_AB];
+static int s_abx[INV_MAX_AB], s_aby[INV_MAX_AB];
+static TickType_t s_last_alien, s_last_shot, s_last_tick;
+static TickType_t s_invuln_until;
+static TickType_t s_wave_clear_until;
+static uint32_t s_alien_ms, s_shoot_ms;
+static bool s_frame;
+static uint16_t s_shield[SHIELD_N][SHIELD_H];
+static const int s_shield_x[SHIELD_N] = { 14, 55, 96 };
+static bool s_ufo_active;
+static int s_ufo_x, s_ufo_dir;
+static TickType_t s_ufo_next, s_ufo_last;
 
-static bool invaders_any_alive(void)
+static int invaders_alive_count(void)
 {
+    int n = 0;
     for (int r = 0; r < INV_ROWS; r++) {
-        for (int c = 0; c < INV_COLS; c++) {
+        for (int c = 0; c < INV_MAX_COLS; c++) {
             if (s_alive[r][c]) {
-                return true;
+                n++;
             }
         }
     }
-    return false;
+    return n;
 }
 
-static void invaders_init(void)
+static int invaders_bottom_alive(int c)
 {
-    for (int r = 0; r < INV_ROWS; r++) {
-        for (int c = 0; c < INV_COLS; c++) {
-            s_alive[r][c] = true;
+    for (int r = INV_ROWS - 1; r >= 0; r--) {
+        if (s_alive[r][c]) {
+            return r;
         }
     }
-    s_ax = 16;
-    s_ay = 8;
-    s_adir = 1;
-    s_px2 = 60;
-    s_lives = 3;
-    s_score2 = 0;
-    s_i_over = false;
-    s_won = false;
-    s_pbullet = false;
-    for (int i = 0; i < 3; i++) {
-        s_abullet[i] = false;
-    }
-    s_alien_ms = 350;
-    game_seed();
-    s_last_alien = xTaskGetTickCount();
-    s_last_inv = xTaskGetTickCount();
+    return -1;
 }
 
-static int alien_x(int c)
+static int invaders_alien_x(int c)
 {
     return s_ax + c * INV_CELL_W;
 }
 
-static int alien_y(int r)
+static int invaders_alien_y(int r)
 {
     return s_ay + r * INV_CELL_H;
 }
 
-static void invaders_fire(void)
+static void invaders_reset_shields(void)
 {
-    if (!s_pbullet && !s_i_over) {
-        s_pbullet = true;
-        s_pbx = s_px2 + 3;
-        s_pby = INV_PLAYER_Y - 2;
+    for (int s = 0; s < SHIELD_N; s++) {
+        for (int r = 0; r < SHIELD_H; r++) {
+            s_shield[s][r] = 0x03FFu;   /* 10 位全 1 */
+        }
     }
 }
 
-static void invaders_update(void)
+static void invaders_update_speed(void)
 {
-    if (s_i_over || s_won) {
+    const int killed = INV_ROWS * s_cols - invaders_alive_count();
+
+    int a = 350 - killed * 15 - (s_wave - 1) * 40;
+    if (a < 120) {
+        a = 120;
+    }
+    s_alien_ms = (uint32_t)a;
+
+    int sh = 900 - (s_wave - 1) * 80 - killed * 5;
+    if (sh < 300) {
+        sh = 300;
+    }
+    s_shoot_ms = (uint32_t)sh;
+}
+
+static void invaders_start_wave(void)
+{
+    s_cols = (s_wave >= 3) ? 5 : 4;
+
+    for (int r = 0; r < INV_ROWS; r++) {
+        for (int c = 0; c < INV_MAX_COLS; c++) {
+            s_alive[r][c] = (c < s_cols);
+        }
+    }
+
+    const int group_w = (s_cols - 1) * INV_CELL_W + INV_ALIEN_W;
+    s_ax = (128 - group_w) / 2;
+
+    int dy = (s_wave - 1) * 2;
+    if (dy > 8) {
+        dy = 8;
+    }
+    s_ay = INV_START_Y + dy;
+    s_adir = 1;
+    s_frame = false;
+
+    s_pbullet = false;
+    for (int i = 0; i < INV_MAX_AB; i++) {
+        s_abullet[i] = false;
+    }
+
+    s_i_over = false;
+    s_wave_clear_until = 0;
+    invaders_reset_shields();
+    invaders_update_speed();
+
+    const TickType_t now = xTaskGetTickCount();
+    s_last_alien = now;
+    s_last_shot = now;
+    s_last_tick = now;
+    s_invuln_until = 0;
+
+    s_ufo_active = false;
+    s_ufo_next = now + pdMS_TO_TICKS(20000) + pdMS_TO_TICKS(game_rand() % 10000);
+}
+
+static void invaders_init(void)
+{
+    s_wave = 1;
+    s_score2 = 0;
+    s_lives = 3;
+    game_seed();
+    invaders_start_wave();
+}
+
+/* 子弹打到护盾：命中返回 true，并擦掉 2x2 像素 */
+static bool invaders_shield_hit(int x, int y)
+{
+    if (y < SHIELD_Y || y >= SHIELD_Y + SHIELD_H) {
+        return false;
+    }
+
+    for (int s = 0; s < SHIELD_N; s++) {
+        const int sx = s_shield_x[s];
+        if (x < sx || x >= sx + SHIELD_W) {
+            continue;
+        }
+
+        const int row = y - SHIELD_Y;
+        const int col = x - sx;
+        if ((s_shield[s][row] & (1u << col)) == 0) {
+            return false;   /* 从已打穿的孔里穿过去 */
+        }
+
+        for (int dy = 0; dy < 2; dy++) {
+            for (int dx = 0; dx < 2; dx++) {
+                const int rr = row + dy;
+                const int cc = col + dx;
+                if (rr < SHIELD_H && cc < SHIELD_W) {
+                    s_shield[s][rr] &= (uint16_t)~(1u << cc);
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool invaders_player_hit(int x, int y)
+{
+    return x >= s_px2 && x <= s_px2 + INV_PLAYER_W - 1 && y >= INV_PLAYER_Y;
+}
+
+static void invaders_fire(void)
+{
+    if (!s_pbullet && !s_i_over && s_wave_clear_until == 0) {
+        s_pbullet = true;
+        s_pbx = s_px2 + 3;
+        s_pby = INV_PLAYER_Y - 3;
+    }
+}
+
+static void invaders_tick(void)
+{
+    const TickType_t now = xTaskGetTickCount();
+
+    if (s_i_over || s_wave_clear_until != 0) {
         return;
     }
 
-    /* 外星人整体移动 */
-    if ((xTaskGetTickCount() - s_last_alien) >= pdMS_TO_TICKS(s_alien_ms)) {
-        s_last_alien = xTaskGetTickCount();
+    /* ---------- 外星人整体移动 ---------- */
+    if ((now - s_last_alien) >= pdMS_TO_TICKS(s_alien_ms)) {
+        s_last_alien = now;
+        s_frame = !s_frame;
+
         s_ax += s_adir * 2;
-        if (s_ax < 2 || s_ax + (INV_COLS - 1) * INV_CELL_W + INV_ALIEN_W > 126) {
+        const int group_w = (s_cols - 1) * INV_CELL_W + INV_ALIEN_W;
+        if (s_ax < 2 || s_ax + group_w > 126) {
             s_adir = -s_adir;
             s_ay += 4;
         }
-        if (s_ay + (INV_ROWS - 1) * INV_CELL_H + INV_ALIEN_H > 52) {
+
+        invaders_update_speed();
+
+        if (s_ay + (INV_ROWS - 1) * INV_CELL_H + INV_ALIEN_H >= 54) {
             s_i_over = true;
+            return;
         }
     }
 
-    /* 玩家子弹 */
+    /* ---------- 外星人射击：只允许每列最下面那只 ---------- */
+    const int max_ab = (s_wave >= 3) ? 3 : 2;
+    if ((now - s_last_shot) >= pdMS_TO_TICKS(s_shoot_ms)) {
+        s_last_shot = now;
+
+        int active = 0;
+        for (int i = 0; i < INV_MAX_AB; i++) {
+            if (s_abullet[i]) {
+                active++;
+            }
+        }
+
+        if (active < max_ab) {
+            int cols[INV_MAX_COLS];
+            int n = 0;
+            for (int c = 0; c < s_cols; c++) {
+                if (invaders_bottom_alive(c) >= 0) {
+                    cols[n++] = c;
+                }
+            }
+            if (n > 0) {
+                const int c = cols[game_rand() % n];
+                const int r = invaders_bottom_alive(c);
+                for (int i = 0; i < INV_MAX_AB; i++) {
+                    if (!s_abullet[i]) {
+                        s_abullet[i] = true;
+                        s_abx[i] = invaders_alien_x(c) + 3;
+                        s_aby[i] = invaders_alien_y(r) + INV_ALIEN_H;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---------- 玩家子弹 ---------- */
     if (s_pbullet) {
         s_pby -= 4;
+
         if (s_pby < 6) {
+            s_pbullet = false;
+        } else if (invaders_shield_hit(s_pbx, s_pby)) {
+            s_pbullet = false;
+        } else if (s_ufo_active &&
+                   s_pbx >= s_ufo_x && s_pbx <= s_ufo_x + 10 &&
+                   s_pby >= 8 && s_pby <= 12) {
+            s_ufo_active = false;
+            s_score2 += 100;
             s_pbullet = false;
         } else {
             for (int r = 0; r < INV_ROWS && s_pbullet; r++) {
-                for (int c = 0; c < INV_COLS; c++) {
+                for (int c = 0; c < s_cols; c++) {
                     if (!s_alive[r][c]) {
                         continue;
                     }
-                    const int ax = alien_x(c);
-                    const int ay = alien_y(r);
-                    if (s_pbx >= ax && s_pbx <= ax + INV_ALIEN_W &&
-                        s_pby >= ay && s_pby <= ay + INV_ALIEN_H) {
+                    const int ax = invaders_alien_x(c);
+                    const int ay = invaders_alien_y(r);
+                    if (s_pbx >= ax && s_pbx <= ax + INV_ALIEN_W - 1 &&
+                        s_pby >= ay && s_pby <= ay + INV_ALIEN_H - 1) {
                         s_alive[r][c] = false;
                         s_pbullet = false;
-                        s_score2 += 10;
-                        if (!invaders_any_alive()) {
-                            s_won = true;
+                        s_score2 += (r == 0) ? 30 : (r == 1) ? 20 : 10;
+                        invaders_update_speed();
+
+                        if (invaders_alive_count() == 0) {
+                            s_score2 += 100 * s_wave;
+                            s_wave_clear_until = now + pdMS_TO_TICKS(1000);
                         }
                         break;
                     }
@@ -697,96 +869,172 @@ static void invaders_update(void)
         }
     }
 
-    /* 外星人子弹：随机生成 */
-    if ((game_rand() % 100) < 3) {
-        for (int i = 0; i < 3; i++) {
-            if (!s_abullet[i]) {
-                int tries = 0;
-                int r, c;
-                do {
-                    r = (int)(game_rand() % INV_ROWS);
-                    c = (int)(game_rand() % INV_COLS);
-                } while (!s_alive[r][c] && ++tries < 20);
-                if (s_alive[r][c]) {
-                    s_abullet[i] = true;
-                    s_abx[i] = alien_x(c) + 3;
-                    s_aby[i] = alien_y(r) + INV_ALIEN_H;
-                }
-                break;
-            }
-        }
-    }
-
-    /* 外星人子弹移动 */
-    for (int i = 0; i < 3; i++) {
+    /* ---------- 外星人子弹 ---------- */
+    for (int i = 0; i < INV_MAX_AB; i++) {
         if (!s_abullet[i]) {
             continue;
         }
+
         s_aby[i] += 3;
+
         if (s_aby[i] > 63) {
             s_abullet[i] = false;
             continue;
         }
-        if (s_aby[i] >= INV_PLAYER_Y &&
-            s_abx[i] >= s_px2 && s_abx[i] <= s_px2 + 6) {
+        if (invaders_shield_hit(s_abx[i], s_aby[i])) {
+            s_abullet[i] = false;
+            continue;
+        }
+        if (s_invuln_until == 0 && invaders_player_hit(s_abx[i], s_aby[i])) {
             s_abullet[i] = false;
             s_lives--;
+
+            for (int j = 0; j < INV_MAX_AB; j++) {
+                s_abullet[j] = false;
+            }
+
             if (s_lives <= 0) {
                 s_i_over = true;
+            } else {
+                s_invuln_until = now + pdMS_TO_TICKS(1500);
             }
         }
     }
+
+    /* ---------- UFO ---------- */
+    if (s_ufo_active) {
+        if ((now - s_ufo_last) >= pdMS_TO_TICKS(100)) {
+            s_ufo_last = now;
+            s_ufo_x += s_ufo_dir * 2;
+            if (s_ufo_x < -12 || s_ufo_x > 128) {
+                s_ufo_active = false;
+            }
+        }
+    } else if (now >= s_ufo_next) {
+        s_ufo_active = true;
+        if (game_rand() & 1) {
+            s_ufo_x = -12;
+            s_ufo_dir = 1;
+        } else {
+            s_ufo_x = 128;
+            s_ufo_dir = -1;
+        }
+        s_ufo_last = now;
+        s_ufo_next = now + pdMS_TO_TICKS(20000) + pdMS_TO_TICKS(game_rand() % 10000);
+    }
+
+    if (s_invuln_until != 0 && now >= s_invuln_until) {
+        s_invuln_until = 0;
+    }
+}
+
+/* ============================ 太空入侵者绘制 ============================ */
+
+static void invaders_draw_alien(u8g2_t *u, int x, int y)
+{
+    u8g2_DrawBox(u, (u8g2_uint_t)x, (u8g2_uint_t)y, INV_ALIEN_W, 3);
+
+    u8g2_SetDrawColor(u, 0);
+    u8g2_DrawPixel(u, (u8g2_uint_t)(x + 1), (u8g2_uint_t)(y + 1));
+    u8g2_DrawPixel(u, (u8g2_uint_t)(x + 5), (u8g2_uint_t)(y + 1));
+    u8g2_SetDrawColor(u, 1);
+
+    if (s_frame) {
+        u8g2_DrawBox(u, (u8g2_uint_t)x, (u8g2_uint_t)(y + 3), 2, 2);
+        u8g2_DrawBox(u, (u8g2_uint_t)(x + 5), (u8g2_uint_t)(y + 3), 2, 2);
+    } else {
+        u8g2_DrawBox(u, (u8g2_uint_t)(x + 1), (u8g2_uint_t)(y + 3), 2, 2);
+        u8g2_DrawBox(u, (u8g2_uint_t)(x + 4), (u8g2_uint_t)(y + 3), 2, 2);
+    }
+}
+
+static void invaders_draw_player(u8g2_t *u)
+{
+    const TickType_t now = xTaskGetTickCount();
+
+    /* 受击后 1.5 秒无敌闪烁 */
+    if (s_invuln_until != 0 && ((now / pdMS_TO_TICKS(120)) & 1)) {
+        return;
+    }
+
+    u8g2_DrawBox(u, (u8g2_uint_t)(s_px2 + 2), INV_PLAYER_Y, 3, 2);
+    u8g2_DrawBox(u, (u8g2_uint_t)s_px2, INV_PLAYER_Y + 2, 7, 2);
 }
 
 static void invaders_render(u8g2_t *u)
 {
-    char buf[24];
+    char buf[28];
 
     u8g2_ClearBuffer(u);
+
     u8g2_SetFont(u, u8g2_font_4x6_tf);
-    snprintf(buf, sizeof(buf), "S:%d  L:%d", s_score2, s_lives);
+    snprintf(buf, sizeof(buf), "S:%d L:%d W:%d", s_score2, s_lives, s_wave);
     u8g2_DrawStr(u, 0, 6, buf);
 
+    /* 外星人 */
     for (int r = 0; r < INV_ROWS; r++) {
-        for (int c = 0; c < INV_COLS; c++) {
-            if (!s_alive[r][c]) {
-                continue;
+        for (int c = 0; c < s_cols; c++) {
+            if (s_alive[r][c]) {
+                invaders_draw_alien(u, invaders_alien_x(c), invaders_alien_y(r));
             }
-            const int x = alien_x(c);
-            const int y = alien_y(r);
-            u8g2_DrawBox(u, (u8g2_uint_t)x, (u8g2_uint_t)y, INV_ALIEN_W, 3);
-            u8g2_SetDrawColor(u, 0);
-            u8g2_DrawPixel(u, (u8g2_uint_t)(x + 1), (u8g2_uint_t)(y + 1));
-            u8g2_DrawPixel(u, (u8g2_uint_t)(x + 5), (u8g2_uint_t)(y + 1));
-            u8g2_SetDrawColor(u, 1);
-            u8g2_DrawBox(u, (u8g2_uint_t)x, (u8g2_uint_t)(y + 3), 2, 2);
-            u8g2_DrawBox(u, (u8g2_uint_t)(x + 5), (u8g2_uint_t)(y + 3), 2, 2);
         }
     }
 
-    /* 玩家飞船 */
-    u8g2_DrawBox(u, (u8g2_uint_t)(s_px2 + 2), INV_PLAYER_Y, 3, 2);
-    u8g2_DrawBox(u, (u8g2_uint_t)s_px2, INV_PLAYER_Y + 2, 7, 2);
+    /* UFO */
+    if (s_ufo_active) {
+        u8g2_DrawBox(u, (u8g2_uint_t)(s_ufo_x + 2), 8, 7, 2);
+        u8g2_DrawBox(u, (u8g2_uint_t)s_ufo_x, 10, 11, 2);
+        u8g2_DrawBox(u, (u8g2_uint_t)(s_ufo_x + 4), 12, 3, 1);
+    }
 
-    /* 子弹 */
+    /* 护盾 */
+    for (int s = 0; s < SHIELD_N; s++) {
+        for (int r = 0; r < SHIELD_H; r++) {
+            const uint16_t row = s_shield[s][r];
+            for (int c = 0; c < SHIELD_W; c++) {
+                if (row & (1u << c)) {
+                    u8g2_DrawPixel(u, (u8g2_uint_t)(s_shield_x[s] + c),
+                                   (u8g2_uint_t)(SHIELD_Y + r));
+                }
+            }
+        }
+    }
+
+    /* 玩家与子弹 */
+    invaders_draw_player(u);
+
     if (s_pbullet) {
         u8g2_DrawBox(u, (u8g2_uint_t)s_pbx, (u8g2_uint_t)s_pby, 1, 3);
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < INV_MAX_AB; i++) {
         if (s_abullet[i]) {
             u8g2_DrawBox(u, (u8g2_uint_t)s_abx[i], (u8g2_uint_t)s_aby[i], 1, 3);
         }
     }
 
-    if (s_i_over || s_won) {
+    /* 波次清屏 */
+    if (s_wave_clear_until != 0) {
         u8g2_SetDrawColor(u, 0);
-        u8g2_DrawBox(u, 20, 22, 90, 26);
+        u8g2_DrawBox(u, 14, 22, 100, 22);
         u8g2_SetDrawColor(u, 1);
         u8g2_SetFont(u, u8g2_font_6x10_tf);
-        u8g2_DrawStr(u, 34, 32, s_won ? "YOU WIN" : "GAME OVER");
+        snprintf(buf, sizeof(buf), "WAVE %d CLEAR", s_wave);
+        u8g2_DrawStr(u, 24, 34, buf);
         u8g2_SetFont(u, u8g2_font_4x6_tf);
-        u8g2_DrawStr(u, 28, 44, "SHORT: RETRY");
-        u8g2_DrawStr(u, 32, 52, "LONG: MENU");
+        snprintf(buf, sizeof(buf), "BONUS +%d", 100 * s_wave);
+        u8g2_DrawStr(u, 44, 43, buf);
+    }
+
+    /* 游戏结束 */
+    if (s_i_over) {
+        u8g2_SetDrawColor(u, 0);
+        u8g2_DrawBox(u, 18, 22, 92, 28);
+        u8g2_SetDrawColor(u, 1);
+        u8g2_SetFont(u, u8g2_font_6x10_tf);
+        u8g2_DrawStr(u, 32, 32, "GAME OVER");
+        u8g2_SetFont(u, u8g2_font_4x6_tf);
+        u8g2_DrawStr(u, 24, 44, "SHORT: RETRY");
+        u8g2_DrawStr(u, 28, 52, "LONG: MENU");
     }
 
     oled_refresh();
@@ -810,14 +1058,14 @@ static game_result_t invaders_run(void)
             return GAME_TO_MENU;
         }
         if (ev & ENCODER_EVENT_SW_SHORT) {
-            if (s_i_over || s_won) {
+            if (s_i_over) {
                 invaders_init();
             } else {
                 invaders_fire();
             }
         }
 
-        if (delta != 0) {
+        if (!s_i_over && s_wave_clear_until == 0 && delta != 0) {
             s_px2 += delta > 0 ? 4 : -4;
             if (s_px2 < 0) {
                 s_px2 = 0;
@@ -826,9 +1074,18 @@ static game_result_t invaders_run(void)
             }
         }
 
-        if ((xTaskGetTickCount() - s_last_inv) >= pdMS_TO_TICKS(30)) {
-            s_last_inv = xTaskGetTickCount();
-            invaders_update();
+        const TickType_t now = xTaskGetTickCount();
+
+        if (s_wave_clear_until != 0) {
+            if (now >= s_wave_clear_until) {
+                s_wave++;
+                invaders_start_wave();
+            }
+        } else if (!s_i_over) {
+            if ((now - s_last_tick) >= pdMS_TO_TICKS(30)) {
+                s_last_tick = now;
+                invaders_tick();
+            }
         }
 
         u8g2_t *u = oled_get_u8g2();
