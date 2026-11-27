@@ -629,22 +629,31 @@ static void radio_save_settings(void)
 
 /* ============================ 收音机任务 ============================ */
 
-/* 进入游戏菜单：接管编码器与 OLED，无线电保持出声但暂停调谐 */
+/* 进入游戏菜单：接管编码器与 OLED，收音机静音但保持频率/音量 */
 static void enter_game_mode(void)
 {
-    ESP_LOGI(TAG, "按住 10 秒：进入游戏菜单");
+    ESP_LOGI(TAG, "按住 10 秒：进入游戏菜单（收音机静音）");
     s_game_mode = true;
     encoder_set_fast_mode(true);
     (void)encoder_take_events();
+
+    /* 临时静音，不改 s_muted，退出时恢复用户原来的静音状态 */
+    if (s_radio_ready) {
+        (void)si4732_set_mute(true);
+    }
+
     game_run();
+
     encoder_set_fast_mode(false);
     s_game_mode = false;
     (void)encoder_take_events();
-    s_status_dirty = true;
+
     if (s_radio_ready) {
+        (void)si4732_set_mute(s_muted);
+        s_status_dirty = true;
         status_refresh();
     }
-    ESP_LOGI(TAG, "退出游戏，回到收音机");
+    ESP_LOGI(TAG, "退出游戏，恢复收音机");
 }
 
 static void radio_task(void *arg)
