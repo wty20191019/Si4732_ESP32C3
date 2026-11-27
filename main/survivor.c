@@ -68,6 +68,8 @@ static int s_exp_need;
 static int s_kills;
 static bool s_over;
 static bool s_card_open;
+static bool s_boss_pending;
+static int s_boss_max;
 static int s_cards[3];
 static int s_card_sel;
 
@@ -159,6 +161,8 @@ static void survivor_init(void)
     s_kills = 0;
     s_over = false;
     s_card_open = false;
+    s_boss_pending = false;
+    s_boss_max = 0;
     s_shields = 0;
     s_lifesteal_acc = 0;
 
@@ -223,6 +227,32 @@ static void spawn_enemy(void)
     s_en[slot].type = type;
     s_en[slot].slow_until = 0;
     s_en[slot].alive = true;
+}
+
+/* 每 10 级一个 Boss：从顶部缓慢下降，血量 = 等级 × 10 */
+static void spawn_boss(int level)
+{
+    for (int i = 0; i < MAX_EN; i++) {
+        if (s_en[i].alive && s_en[i].type == 4) {
+            return;     /* 场上已有一个 Boss */
+        }
+    }
+
+    const int slot = free_enemy_slot();
+    if (slot < 0) {
+        return;
+    }
+
+    s_en[slot].x = 64.0f;
+    s_en[slot].y = 20.0f;
+    s_en[slot].vx = 0.0f;
+    s_en[slot].vy = 0.12f;
+    s_en[slot].hp = level * 10;
+    s_en[slot].type = 4;
+    s_en[slot].slow_until = 0;
+    s_en[slot].alive = true;
+
+    s_boss_max = level * 10;
 }
 
 static void spawn_bullet_angle(float ang)
@@ -364,7 +394,7 @@ static void damage_enemy(int idx, int dmg, bool allow_explode)
     s_en[idx].alive = false;
     s_kills++;
 
-    static const int xp_val[4] = { 1, 2, 3, 5 };
+    static const int xp_val[5] = { 1, 2, 3, 5, 20 };
     spawn_xp(s_en[idx].x, s_en[idx].y, xp_val[s_en[idx].type]);
 
     if (allow_explode && u_explode > 0 &&
@@ -463,6 +493,11 @@ static void apply_card(int id)
     default: u_xprange++; break;
     }
 
+    if (s_boss_pending) {
+        s_boss_pending = false;
+        spawn_boss(s_level);
+    }
+
     s_card_open = false;
     s_last_spawn = xTaskGetTickCount();
     s_last_fire = xTaskGetTickCount();
@@ -545,7 +580,8 @@ static void survivor_tick(void)
             if (!s_en[i].alive) {
                 continue;
             }
-            if (dist2(s_bul[b].x, s_bul[b].y, s_en[i].x, s_en[i].y) > 9.0f) {
+            const float hit_r = (s_en[i].type == 4) ? 8.0f : 3.0f;
+            if (dist2(s_bul[b].x, s_bul[b].y, s_en[i].x, s_en[i].y) > hit_r * hit_r) {
                 continue;
             }
 
@@ -578,7 +614,7 @@ static void survivor_tick(void)
     /* 敌人移动 / 碰撞 */
     const float px = (float)PLAYER_CX;
     const float py = (float)PLAYER_Y;
-    static const int contact_dmg[4] = { 10, 15, 20, 30 };
+    static const int contact_dmg[5] = { 10, 15, 20, 30, 50 };
 
     for (int i = 0; i < MAX_EN; i++) {
         if (!s_en[i].alive) {
@@ -600,6 +636,13 @@ static void survivor_tick(void)
         if (s_en[i].y >= (float)DANGER_Y &&
             fabsf(s_en[i].x - px) <= 5.0f) {
             hit_player(contact_dmg[s_en[i].type]);
+            s_en[i].alive = false;
+            continue;
+        }
+
+        /* Boss 突破危险线：重罚并消失 */
+        if (s_en[i].type == 4 && s_en[i].y >= (float)(DANGER_Y + 2)) {
+            hit_player(contact_dmg[4]);
             s_en[i].alive = false;
             continue;
         }
@@ -634,6 +677,9 @@ static void survivor_tick(void)
         s_exp -= s_exp_need;
         s_level++;
         s_exp_need = 5 + s_level * 3;
+        if ((s_level % 10) == 0) {
+            s_boss_pending = true;
+        }
         open_cards();
     }
 
@@ -667,10 +713,19 @@ static void draw_enemy(u8g2_t *u, const enemy_t *e)
         u8g2_DrawLine(u, x - 1, y - 1, x + 1, y + 1);
         u8g2_DrawLine(u, x - 1, y + 1, x + 1, y - 1);
         break;
-    default:
+    case 3:
         u8g2_DrawBox(u, (u8g2_uint_t)x, (u8g2_uint_t)y, 3, 3);
         u8g2_SetDrawColor(u, 0);
         u8g2_DrawPixel(u, (u8g2_uint_t)(x + 1), (u8g2_uint_t)(y + 1));
+        u8g2_SetDrawColor(u, 1);
+        break;
+    default:    /* Boss */
+        u8g2_DrawCircle(u, (u8g2_uint_t)x, (u8g2_uint_t)y, 8, U8G2_DRAW_ALL);
+        u8g2_DrawCircle(u, (u8g2_uint_t)x, (u8g2_uint_t)y, 4, U8G2_DRAW_ALL);
+        u8g2_DrawDisc(u, (u8g2_uint_t)x, (u8g2_uint_t)y, 2, U8G2_DRAW_ALL);
+        u8g2_SetDrawColor(u, 0);
+        u8g2_DrawPixel(u, (u8g2_uint_t)(x - 3), (u8g2_uint_t)(y - 3));
+        u8g2_DrawPixel(u, (u8g2_uint_t)(x + 3), (u8g2_uint_t)(y - 3));
         u8g2_SetDrawColor(u, 1);
         break;
     }
@@ -849,6 +904,21 @@ static void render_game(u8g2_t *u)
     }
 
     draw_player(u);
+
+    /* Boss 血条 */
+    for (int i = 0; i < MAX_EN; i++) {
+        if (s_en[i].alive && s_en[i].type == 4 && s_boss_max > 0) {
+            int w = s_en[i].hp * 96 / s_boss_max;
+            if (w < 0) {
+                w = 0;
+            }
+            u8g2_DrawFrame(u, 16, 8, 98, 5);
+            if (w > 0) {
+                u8g2_DrawBox(u, 17, 9, (u8g2_uint_t)w, 3);
+            }
+            break;
+        }
+    }
 
     if (s_over) {
         u8g2_SetDrawColor(u, 0);
