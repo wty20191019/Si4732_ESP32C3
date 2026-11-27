@@ -86,6 +86,7 @@ static TickType_t s_last_tick;
 static int u_dmg, u_rate, u_multi, u_hp, u_lifesteal, u_regen;
 static int u_shieldmax, u_magnet, u_speed, u_pierce, u_crit, u_slow, u_explode;
 static int u_homing;
+static int u_xprange;
 
 /* ============================ 工具 ============================ */
 
@@ -164,6 +165,7 @@ static void survivor_init(void)
     u_dmg = u_rate = u_multi = u_hp = u_lifesteal = u_regen = 0;
     u_shieldmax = u_magnet = u_speed = u_pierce = u_crit = u_slow = u_explode = 0;
     u_homing = 0;
+    u_xprange = 0;
 
     const TickType_t now = xTaskGetTickCount();
     s_start = now;
@@ -392,6 +394,7 @@ static bool card_available(int id)
     case 9:  return u_pierce < 3;
     case 10: return u_crit < 5;
     case 13: return u_homing < 3;
+    case 14: return u_xprange < 5;
     default: return true;
     }
 }
@@ -412,15 +415,16 @@ static int card_stack(int id)
     case 10: return u_crit;
     case 11: return u_slow;
     case 12: return u_explode;
-    default: return u_homing;
+    case 13: return u_homing;
+    default: return u_xprange;
     }
 }
 
 static void open_cards(void)
 {
-    int avail[14];
+    int avail[15];
     int n = 0;
-    for (int id = 0; id < 14; id++) {
+    for (int id = 0; id < 15; id++) {
         if (card_available(id)) {
             avail[n++] = id;
         }
@@ -455,7 +459,8 @@ static void apply_card(int id)
     case 10: u_crit++; break;
     case 11: u_slow++; break;
     case 12: u_explode++; break;
-    default: u_homing++; break;
+    case 13: u_homing++; break;
+    default: u_xprange++; break;
     }
 
     s_card_open = false;
@@ -605,7 +610,7 @@ static void survivor_tick(void)
     }
 
     /* 经验：向下掉，停在玩家线 */
-    const float magnet = 6.0f + u_magnet * 6.0f;
+    const float magnet = 6.0f + u_magnet * 6.0f + u_xprange * 10.0f;
     for (int i = 0; i < MAX_XP; i++) {
         if (!s_xp[i].alive) {
             continue;
@@ -752,12 +757,20 @@ static void draw_icon(u8g2_t *u, int id, int cx, int cy)
                           cx + (int)(7 * cosf(a)), cy + (int)(7 * sinf(a)));
         }
         break;
-    default:    /* 追踪 */
+    case 13:    /* 追踪 */
         u8g2_DrawLine(u, cx - 7, cy + 5, cx - 2, cy + 7);
         u8g2_DrawLine(u, cx - 2, cy + 7, cx + 3, cy + 4);
         u8g2_DrawLine(u, cx + 3, cy + 4, cx + 6, cy - 2);
         u8g2_DrawLine(u, cx + 6, cy - 2, cx + 2, cy - 1);
         u8g2_DrawLine(u, cx + 6, cy - 2, cx + 4, cy + 2);
+        break;
+    default:    /* 经验拾取范围 */
+        u8g2_DrawCircle(u, cx, cy, 7, U8G2_DRAW_ALL);
+        u8g2_DrawCircle(u, cx, cy, 4, U8G2_DRAW_ALL);
+        u8g2_DrawPixel(u, (u8g2_uint_t)(cx - 5), (u8g2_uint_t)cy);
+        u8g2_DrawPixel(u, (u8g2_uint_t)(cx + 5), (u8g2_uint_t)cy);
+        u8g2_DrawPixel(u, (u8g2_uint_t)cx, (u8g2_uint_t)(cy - 5));
+        u8g2_DrawPixel(u, (u8g2_uint_t)cx, (u8g2_uint_t)(cy + 5));
         break;
     }
 }
