@@ -14,6 +14,7 @@
  * 事件通过位掩码一次性取走，任务忙时不会丢事件（位会被合并）。
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -24,6 +25,9 @@ extern "C" {
 
 /* 长按判定阈值（毫秒） */
 #define ENCODER_LONG_PRESS_MS   1000
+
+/* 超长按（进入游戏菜单）阈值（毫秒） */
+#define ENCODER_HOLD_MENU_MS    10000
 
 /* 双击判定窗口（毫秒） */
 #define ENCODER_DOUBLE_CLICK_MS 350
@@ -37,6 +41,7 @@ extern "C" {
 #define ENCODER_EVENT_SW_SHORT  (1u << 2)   /* 按键短按（双击时不会产生） */
 #define ENCODER_EVENT_SW_LONG   (1u << 3)   /* 按键长按 */
 #define ENCODER_EVENT_SW_DOUBLE (1u << 4)   /* 快速双击 */
+#define ENCODER_EVENT_SW_HOLD10 (1u << 5)   /* 按住满 10 秒 */
 
 /**
  * @brief 初始化编码器引脚并启动扫描任务
@@ -56,6 +61,13 @@ uint32_t encoder_take_events(void);
  * @brief 读取累计旋转格数（顺时针为正）
  */
 int32_t encoder_get_count(void);
+
+/**
+ * @brief 游戏模式：短按立即上报，不等双击窗口
+ *
+ * 关闭时恢复“短按延迟 350ms，用于区分单击/双击”的 UI 行为。
+ */
+void encoder_set_fast_mode(bool enable);
 
 #ifdef __cplusplus
 }

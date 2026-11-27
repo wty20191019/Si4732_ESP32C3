@@ -19,6 +19,7 @@
 #include "board.h"
 #include "board_i2c.h"
 #include "encoder.h"
+#include "game.h"
 #include "led.h"
 #include "oled_display.h"
 #include "rclk.h"
@@ -83,6 +84,7 @@ static volatile bool s_editing = false;
 static volatile uint8_t s_step_idx = 0;
 
 static volatile bool s_muted = false;
+static volatile bool s_game_mode = false;
 
 static volatile bool s_settings_dirty = false;
 static TickType_t s_settings_last_change = 0;
@@ -627,6 +629,24 @@ static void radio_save_settings(void)
 
 /* ============================ 收音机任务 ============================ */
 
+/* 进入游戏菜单：接管编码器与 OLED，无线电保持出声但暂停调谐 */
+static void enter_game_mode(void)
+{
+    ESP_LOGI(TAG, "按住 10 秒：进入游戏菜单");
+    s_game_mode = true;
+    encoder_set_fast_mode(true);
+    (void)encoder_take_events();
+    game_run();
+    encoder_set_fast_mode(false);
+    s_game_mode = false;
+    (void)encoder_take_events();
+    s_status_dirty = true;
+    if (s_radio_ready) {
+        status_refresh();
+    }
+    ESP_LOGI(TAG, "退出游戏，回到收音机");
+}
+
 static void radio_task(void *arg)
 {
     (void)arg;
@@ -634,6 +654,12 @@ static void radio_task(void *arg)
     int fail_count = 0;
 
     while (!s_radio_ready) {
+        /* 即使收音机没就绪也允许进游戏 */
+        if (encoder_take_events() & ENCODER_EVENT_SW_HOLD10) {
+            enter_game_mode();
+            continue;
+        }
+
         if (si4732_init() == ESP_OK) {
             s_radio_ready = true;
             ESP_LOGI(TAG, "Si4732 就绪");
@@ -706,6 +732,13 @@ static void radio_task(void *arg)
 
         /* ---------- 按键 ---------- */
         const uint32_t events = encoder_take_events();
+
+        /* 按住 10 秒：进入游戏菜单（无线电保持出声，暂停调谐/UI） */
+        if (events & ENCODER_EVENT_SW_HOLD10) {
+            enter_game_mode();
+            last_count = encoder_get_count();
+            continue;
+        }
 
         if (events & ENCODER_EVENT_SW_DOUBLE) {
             if (s_editing && s_field == FIELD_FREQ) {
@@ -954,6 +987,12 @@ static void ui_task(void *arg)
     TickType_t last_render = 0;
 
     while (1) {
+        if (s_game_mode) {
+            /* 游戏期间由 game_run() 独占 OLED */
+            vTaskDelay(pdMS_TO_TICKS(UI_TASK_PERIOD_MS));
+            continue;
+        }
+
         if (oled_get_u8g2() == NULL) {
             const TickType_t now = xTaskGetTickCount();
             if ((now - last_oled_try) >= pdMS_TO_TICKS(OLED_RETRY_MS)) {

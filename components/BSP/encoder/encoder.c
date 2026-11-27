@@ -28,6 +28,7 @@ static const int8_t s_quad_table[16] = {
 static portMUX_TYPE s_event_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_events = 0;
 static int32_t s_detent_count = 0;
+static volatile bool s_fast_mode = false;
 
 static void encoder_push_event(uint32_t event)
 {
@@ -55,6 +56,7 @@ static void encoder_scan_task(void *arg)
     int sw_debounce = 0;
     TickType_t sw_press_tick = 0;
     bool sw_long_sent = false;
+    bool sw_hold_sent = false;
 
     /* 短按延迟上报：在双击窗口内等第二次按击，区分单击/双击 */
     bool short_pending = false;
@@ -94,10 +96,14 @@ static void encoder_scan_task(void *arg)
             if (sw_stable) {
                 sw_press_tick = now;
                 sw_long_sent = false;
+                sw_hold_sent = false;
             } else if (!sw_long_sent) {
-                /* 松开且没有触发过长按：先挂起，等双击窗口结束 */
-                if (short_pending &&
-                    (now - short_tick) <= pdMS_TO_TICKS(ENCODER_DOUBLE_CLICK_MS)) {
+                if (s_fast_mode) {
+                    /* 游戏模式：松开立即上报，不等双击窗口 */
+                    encoder_push_event(ENCODER_EVENT_SW_SHORT);
+                } else if (short_pending &&
+                           (now - short_tick) <= pdMS_TO_TICKS(ENCODER_DOUBLE_CLICK_MS)) {
+                    /* 松开且没有触发过长按：先挂起，等双击窗口结束 */
                     short_pending = false;
                     encoder_push_event(ENCODER_EVENT_SW_DOUBLE);
                 } else {
@@ -111,6 +117,13 @@ static void encoder_scan_task(void *arg)
             (now - sw_press_tick) >= pdMS_TO_TICKS(ENCODER_LONG_PRESS_MS)) {
             sw_long_sent = true;
             encoder_push_event(ENCODER_EVENT_SW_LONG);
+        }
+
+        /* 按住满 10 秒：进入游戏菜单 */
+        if (sw_stable && !sw_hold_sent &&
+            (now - sw_press_tick) >= pdMS_TO_TICKS(ENCODER_HOLD_MENU_MS)) {
+            sw_hold_sent = true;
+            encoder_push_event(ENCODER_EVENT_SW_HOLD10);
         }
 
         /* 双击窗口结束仍没有第二次按击 → 上报单击 */
@@ -160,4 +173,9 @@ int32_t encoder_get_count(void)
     const int32_t count = s_detent_count;
     portEXIT_CRITICAL(&s_event_lock);
     return count;
+}
+
+void encoder_set_fast_mode(bool enable)
+{
+    s_fast_mode = enable;
 }
