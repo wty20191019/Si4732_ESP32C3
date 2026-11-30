@@ -12,6 +12,7 @@
 #include "oled_display.h"
 #include "survivor.h"
 #include "calc.h"
+#include "cw.h"
 
 /* ============================ 公共 ============================ */
 
@@ -573,13 +574,14 @@ static game_result_t tetris_run(void)
 
 /* ============================ 菜单 ============================ */
 
-#define MENU_COUNT 5
+#define MENU_COUNT 6
 
 static const char *const s_menu_items[MENU_COUNT] = {
     "Snake",
     "Tetris",
     "Survivor",
-    "Calculator",
+    "Calc",
+    "CW Keyer",
     "Exit",
 };
 
@@ -590,12 +592,17 @@ static void menu_render(u8g2_t *u, int sel)
     u8g2_DrawStr(u, 0, 9, "GAMES & TOOLS");
     u8g2_DrawHLine(u, 0, 12, 128);
 
+    /* 两列 × 3 行，6 项全部放得下 */
     for (int i = 0; i < MENU_COUNT; i++) {
-        const uint8_t y = (uint8_t)(21 + i * 9);
+        const int col = i / 3;
+        const int row = i % 3;
+        const uint8_t x = (uint8_t)(col ? 66 : 2);
+        const uint8_t y = (uint8_t)(26 + row * 12);
+
         if (i == sel) {
-            u8g2_DrawStr(u, 2, y, ">");
+            u8g2_DrawStr(u, x, y, ">");
         }
-        u8g2_DrawStr(u, 14, y, s_menu_items[i]);
+        u8g2_DrawStr(u, (u8g2_uint_t)(x + 8), y, s_menu_items[i]);
     }
 
     u8g2_SetFont(u, u8g2_font_4x6_tf);
@@ -651,7 +658,9 @@ void game_run(void)
         case 0:  exit = (snake_run() == GAME_EXIT);  break;
         case 1:  exit = (tetris_run() == GAME_EXIT); break;
         case 2:  exit = survivor_run();              break;
-        default: exit = calc_run();                  break;
+        case 3:  exit = calc_run();                  break;
+        case 4:  exit = cw_run();                    break;
+        default: break;
         }
 
         if (exit) {
