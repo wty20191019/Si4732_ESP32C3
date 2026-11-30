@@ -36,6 +36,13 @@ esp_err_t oled_init(uint8_t addr);
 void oled_refresh(void);
 
 /**
+ * @brief 打开/关闭 OLED 显示（SSD1306 睡眠），用于降低功耗
+ *
+ * 关闭后屏幕不显示，但 I2C 器件仍在总线上；重新打开需要再刷新一帧。
+ */
+esp_err_t oled_power_save(bool enable);
+
+/**
  * @brief 获取底层 u8g2 上下文，便于调用画线、画框、图片等完整 API
  *
  * @return u8g2 上下文指针，未初始化时返回 NULL

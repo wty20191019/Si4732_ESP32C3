@@ -37,6 +37,8 @@ static const char *TAG = "app";
 #define LED_ON_MS               500    // 每次亮 0.5 秒
 #define RADIO_RETRY_MS          2000
 #define OLED_RETRY_MS           2000
+#define OLED_SLEEP_MS           30000   /* 30 秒无操作后关屏省电 */
+#define OLED_SLEEP_POLL_MS      200     /* 关屏后低频检查唤醒 */
 
 #define RADIO_TASK_PRIO         6 // 无线电任务优先级
 #define UI_TASK_PRIO            3 // UI 任务优先级
@@ -85,6 +87,8 @@ static volatile uint8_t s_step_idx = 0;
 
 static volatile bool s_muted = false;
 static volatile bool s_game_mode = false;
+static volatile bool s_oled_sleep = false;
+static volatile TickType_t s_last_activity = 0;
 
 static volatile bool s_settings_dirty = false;
 static TickType_t s_settings_last_change = 0;
@@ -340,6 +344,12 @@ static void settings_mark_dirty(void)
 {
     s_settings_last_change = xTaskGetTickCount();
     s_settings_dirty = true;
+}
+
+/* 记录一次用户操作，用于 OLED 自动关屏 */
+static void note_activity(void)
+{
+    s_last_activity = xTaskGetTickCount();
 }
 
 static int s_status_fail = 0;
@@ -633,6 +643,11 @@ static void radio_save_settings(void)
 static void enter_game_mode(void)
 {
     ESP_LOGI(TAG, "按住 10 秒：进入游戏菜单（收音机静音）");
+    note_activity();
+    if (s_oled_sleep) {
+        s_oled_sleep = false;
+        (void)oled_power_save(false);
+    }
     s_game_mode = true;
     encoder_set_fast_mode(true);
     (void)encoder_take_events();
@@ -653,6 +668,7 @@ static void enter_game_mode(void)
         s_status_dirty = true;
         status_refresh();
     }
+    note_activity();
     ESP_LOGI(TAG, "退出游戏，恢复收音机");
 }
 
@@ -664,7 +680,11 @@ static void radio_task(void *arg)
 
     while (!s_radio_ready) {
         /* 即使收音机没就绪也允许进游戏 */
-        if (encoder_take_events() & ENCODER_EVENT_SW_HOLD10) {
+        const uint32_t ev = encoder_take_events();
+        if (ev != 0) {
+            note_activity();
+        }
+        if (ev & ENCODER_EVENT_SW_HOLD10) {
             enter_game_mode();
             continue;
         }
@@ -714,6 +734,7 @@ static void radio_task(void *arg)
         last_count = count;
 
         if (delta != 0) {
+            note_activity();
             if (!s_editing) {
                 int f = (int)s_field + ((delta > 0) ? 1 : -1);
                 if (f < 0) {
@@ -741,6 +762,9 @@ static void radio_task(void *arg)
 
         /* ---------- 按键 ---------- */
         const uint32_t events = encoder_take_events();
+        if (events != 0) {
+            note_activity();
+        }
 
         /* 按住 10 秒：进入游戏菜单（无线电保持出声，暂停调谐/UI） */
         if (events & ENCODER_EVENT_SW_HOLD10) {
@@ -1000,6 +1024,23 @@ static void ui_task(void *arg)
             /* 游戏期间由 game_run() 独占 OLED */
             vTaskDelay(pdMS_TO_TICKS(UI_TASK_PERIOD_MS));
             continue;
+        }
+
+        /* 无操作 30 秒：关屏省电；任何操作立即唤醒 */
+        const TickType_t now_act = xTaskGetTickCount();
+        if ((now_act - s_last_activity) >= pdMS_TO_TICKS(OLED_SLEEP_MS)) {
+            if (!s_oled_sleep && oled_get_u8g2() != NULL) {
+                s_oled_sleep = true;
+                (void)oled_power_save(true);
+                ESP_LOGI(TAG, "OLED 自动关屏省电");
+            }
+            vTaskDelay(pdMS_TO_TICKS(OLED_SLEEP_POLL_MS));
+            continue;
+        }
+        if (s_oled_sleep) {
+            s_oled_sleep = false;
+            (void)oled_power_save(false);
+            s_status_dirty = true;
         }
 
         if (oled_get_u8g2() == NULL) {
@@ -1331,9 +1372,11 @@ static void console_task(void *arg)
 
     while (1) {
         uint8_t ch = 0;
-        const int n = uart_read_bytes(UART_NUM_0, &ch, 1, pdMS_TO_TICKS(20));
+        const int n = uart_read_bytes(UART_NUM_0, &ch, 1, portMAX_DELAY);
 
         if (n <= 0) {
+            /* 驱动未安装或出错时避免忙等 */
+            vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
         if (ch == '\r' || ch == '\n') {
@@ -1426,5 +1469,6 @@ void app_main(void)
     xTaskCreate(console_task, "console", CONSOLE_TASK_STACK, NULL, CONSOLE_TASK_PRIO, NULL);
     xTaskCreate(led_task, "led", LED_TASK_STACK, NULL, LED_TASK_PRIO, NULL);
 
+    note_activity();
     ESP_LOGI(TAG, "任务已创建: radio/ui/console/led");
 }

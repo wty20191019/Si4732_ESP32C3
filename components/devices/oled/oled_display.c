@@ -74,3 +74,13 @@ u8g2_t *oled_get_u8g2(void)
 {
     return s_ready ? &s_u8g2 : NULL;
 }
+
+esp_err_t oled_power_save(bool enable)
+{
+    ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "请先调用 oled_init()");
+
+    ESP_RETURN_ON_ERROR(board_i2c_lock(pdMS_TO_TICKS(1000)), TAG, "获取 I2C 锁超时");
+    u8g2_SetPowerSave(&s_u8g2, enable ? 1 : 0);
+    board_i2c_unlock();
+    return ESP_OK;
+}

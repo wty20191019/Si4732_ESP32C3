@@ -1,6 +1,11 @@
 # ============================ 目标芯片 ============================
 # 目标芯片：ESP32-C3（RISC-V 单核，无 PSRAM）
 CONFIG_IDF_TARGET="esp32c3"
+# 低功耗：CPU 80 MHz（I2C/OLED/游戏仍然够用）
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=80
+CONFIG_ESP32C3_DEFAULT_CPU_FREQ_80=y
+CONFIG_ESP32C3_DEFAULT_CPU_FREQ_MHZ=80
 
 # ============================ Flash 容量 ============================
 # 板载 Flash 为 4MB
@@ -18,8 +23,8 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 
 # ============================ FreeRTOS ============================
-# 系统节拍 1000Hz（1ms），保证编码器扫描与调谐轮询的时序精度
-CONFIG_FREERTOS_HZ=1000
+# 系统节拍 500Hz（2ms），兼顾编码器扫描精度和空闲功耗
+CONFIG_FREERTOS_HZ=500
 
 # ============================ 显示库 ============================
 # 只编译 SSD1306 系列驱动（SSD1315 与 SSD1306 指令兼容），减小固件体积
