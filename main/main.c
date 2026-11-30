@@ -1009,8 +1009,22 @@ static void radio_task(void *arg)
             note_activity();
             if (!s_editing) {
                 if (s_field == FIELD_SET) {
-                    /* SET 页内：旋转选择设置项 */
-                    s_set_idx = (s_set_idx + ((delta > 0) ? 1 : SET_ITEMS - 1)) % SET_ITEMS;
+                    /* SET 页内：旋转选择设置项；到首/尾后继续转就翻到相邻页，
+                     * 与其它字段一起构成一个大的循环：
+                     * RDS → AGC → … → SCAN → FREQ → BAND → … → RDS */
+                    if (delta > 0) {
+                        if (s_set_idx >= SET_ITEMS - 1) {
+                            s_field = FIELD_FREQ;
+                        } else {
+                            s_set_idx++;
+                        }
+                    } else {
+                        if (s_set_idx <= 0) {
+                            s_field = FIELD_RDS;
+                        } else {
+                            s_set_idx--;
+                        }
+                    }
                 } else {
                     int f = (int)s_field + ((delta > 0) ? 1 : -1);
                     if (f < 0) {
@@ -1019,6 +1033,11 @@ static void radio_task(void *arg)
                         f = 0;
                     }
                     s_field = (field_t)f;
+
+                    /* 从相邻页进入 SET：正向从 AGC 开始，反向从 SCAN 开始 */
+                    if (s_field == FIELD_SET) {
+                        s_set_idx = (delta > 0) ? 0 : SET_ITEMS - 1;
+                    }
                 }
             } else {
                 switch (s_field) {
