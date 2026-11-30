@@ -33,6 +33,13 @@ typedef struct {
     /* 每波段独立记忆：频率 + SSB 带宽 */
     uint32_t band_freq[SETTINGS_BAND_COUNT];
     uint8_t  band_bw[SETTINGS_BAND_COUNT];
+
+    /* AGC / AM 信道滤波 / 天线电容 */
+    uint8_t  agc_on;       /* 1 = AGC 开，0 = 关 */
+    uint8_t  agc_rate;     /* 0=快 1=正常 2=慢 */
+    uint8_t  am_bw;        /* 0=6k 1=4k 2=3k 3=2k 4=1k 5=1.8k 6=2.5k */
+    uint8_t  antcap_manual;
+    uint16_t antcap_value;
 } radio_settings_t;
 
 /**

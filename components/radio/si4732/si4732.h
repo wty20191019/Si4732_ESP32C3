@@ -114,6 +114,50 @@ esp_err_t si4732_set_band(si4732_band_t band);
 esp_err_t si4732_tune(uint32_t freq_khz);
 
 /**
+ * @brief 带 ANTCAP 覆盖的调谐（天线电容扫描用）
+ *
+ * @param freq_khz        目标频率
+ * @param antcap_override -1 = 使用当前手动/自动设置；>=0 = 强制该 ANTCAP 值
+ *                        （FM 0~191，AM/LW 0~6143；SW 固定为 1）
+ */
+esp_err_t si4732_tune_ex(uint32_t freq_khz, int antcap_override);
+
+/**
+ * @brief 设置/清除手动天线调谐电容（ANTCAP）
+ *
+ * @param manual true = 手动，false = 自动
+ * @param value  手动值（FM 1~191，AM/LW 1~6143；SW 忽略）
+ */
+esp_err_t si4732_set_antcap(bool manual, uint16_t value);
+
+/**
+ * @brief 读取当前 ANTCAP 设置
+ *
+ * @return true = 手动
+ */
+bool si4732_get_antcap(bool *manual, uint16_t *value);
+
+/**
+ * @brief AM/SSB AGC 开关（AM_AGC_OVERRIDE 0x48）
+ *
+ * @param enable true = AGC 开，false = AGC 关（强制 index 增益）
+ * @param index  0 = 最大增益，37+ = 最小增益
+ */
+esp_err_t si4732_set_agc(bool enable, uint8_t index);
+
+/**
+ * @brief 设置 AM/SSB AGC 启动/释放时间（0x3702 / 0x3703，单位 ms）
+ */
+esp_err_t si4732_set_agc_rates(uint16_t attack_ms, uint16_t release_ms);
+
+/**
+ * @brief 设置 AM 信道滤波器（0x3102）
+ *
+ * @param filter 0=6k 1=4k 2=3k 3=2k 4=1k 5=1.8k 6=2.5k
+ */
+esp_err_t si4732_set_am_channel_filter(uint8_t filter);
+
+/**
  * @brief 自动搜台（向上/向下），内部等待搜台完成
  */
 esp_err_t si4732_seek(bool up);

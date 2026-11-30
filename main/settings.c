@@ -15,6 +15,11 @@ static const char *TAG = "SETTINGS";
 #define KEY_VOLUME  "vol"
 #define KEY_MUTE    "mute"
 #define KEY_BW      "bw"
+#define KEY_AGC     "agc"
+#define KEY_AGCR    "agcr"
+#define KEY_AMBW    "ambw"
+#define KEY_ACAPMAN "acapman"
+#define KEY_ACAP    "acap"
 
 #define SETTINGS_DEFAULT_BAND       0           /* FM */
 #define SETTINGS_DEFAULT_FREQ_KHZ   101100      /* 101.1 MHz */
@@ -43,6 +48,12 @@ void settings_defaults(radio_settings_t *s)
 
     s->freq_khz = s->band_freq[s->band];
     s->bw = s->band_bw[s->band];
+
+    s->agc_on = 1;
+    s->agc_rate = 1;       /* 正常：4ms / 140ms */
+    s->am_bw = 2;          /* 3 kHz */
+    s->antcap_manual = 0;  /* 自动 */
+    s->antcap_value = 0;
 }
 
 bool settings_load(radio_settings_t *s)
@@ -57,6 +68,11 @@ bool settings_load(radio_settings_t *s)
     uint8_t volume = s->volume;
     uint8_t mute = s->mute ? 1 : 0;
     uint8_t legacy_bw = s->bw;
+    uint8_t agc_on = s->agc_on;
+    uint8_t agc_rate = s->agc_rate;
+    uint8_t am_bw = s->am_bw;
+    uint8_t acapman = s->antcap_manual;
+    uint16_t acap = s->antcap_value;
     bool found = false;
     bool legacy_freq_found = false;
     bool legacy_bw_found = false;
@@ -77,6 +93,21 @@ bool settings_load(radio_settings_t *s)
     if (nvs_get_u8(handle, KEY_BW, &legacy_bw) == ESP_OK) {
         found = true;
         legacy_bw_found = true;
+    }
+    if (nvs_get_u8(handle, KEY_AGC, &agc_on) == ESP_OK) {
+        found = true;
+    }
+    if (nvs_get_u8(handle, KEY_AGCR, &agc_rate) == ESP_OK) {
+        found = true;
+    }
+    if (nvs_get_u8(handle, KEY_AMBW, &am_bw) == ESP_OK) {
+        found = true;
+    }
+    if (nvs_get_u8(handle, KEY_ACAPMAN, &acapman) == ESP_OK) {
+        found = true;
+    }
+    if (nvs_get_u16(handle, KEY_ACAP, &acap) == ESP_OK) {
+        found = true;
     }
 
     uint32_t band_freq[SETTINGS_BAND_COUNT];
@@ -136,6 +167,22 @@ bool settings_load(radio_settings_t *s)
         band_bw[band] = legacy_bw;
     }
 
+    if (agc_on > 1) {
+        agc_on = 1;
+    }
+    if (agc_rate > 2) {
+        agc_rate = 1;
+    }
+    if (am_bw > 6) {
+        am_bw = 2;
+    }
+    if (acapman > 1) {
+        acapman = 0;
+    }
+    if (acap > 6143) {
+        acap = 0;
+    }
+
     s->band = band;
     s->volume = volume;
     s->mute = (mute != 0);
@@ -145,6 +192,11 @@ bool settings_load(radio_settings_t *s)
     }
     s->freq_khz = s->band_freq[band];
     s->bw = s->band_bw[band];
+    s->agc_on = agc_on;
+    s->agc_rate = agc_rate;
+    s->am_bw = am_bw;
+    s->antcap_manual = acapman;
+    s->antcap_value = acap;
 
     if (found) {
         ESP_LOGI(TAG, "读取设置: band=%u vol=%u mute=%d", (unsigned)s->band,
@@ -176,6 +228,21 @@ bool settings_save(const radio_settings_t *s)
     }
     if (err == ESP_OK) {
         err = nvs_set_u8(handle, KEY_BW, s->bw);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, KEY_AGC, s->agc_on);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, KEY_AGCR, s->agc_rate);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, KEY_AMBW, s->am_bw);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, KEY_ACAPMAN, s->antcap_manual);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u16(handle, KEY_ACAP, s->antcap_value);
     }
 
     for (int i = 0; i < SETTINGS_BAND_COUNT && err == ESP_OK; i++) {

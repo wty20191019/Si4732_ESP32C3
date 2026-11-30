@@ -68,6 +68,7 @@ typedef enum {
     FIELD_SSB,
     FIELD_MUTE,
     FIELD_RDS,
+    FIELD_SET,
     FIELD_COUNT
 } field_t;
 
@@ -99,6 +100,36 @@ static radio_settings_t s_boot_settings;
 static uint32_t s_band_freq[SETTINGS_BAND_COUNT];
 static uint8_t s_band_bw[SETTINGS_BAND_COUNT];
 
+/* SET 页 / AGC / 天线电容 */
+#define SET_ITEMS 5
+enum {
+    SET_AGC = 0,
+    SET_AGCR,
+    SET_AMBW,
+    SET_ANTCAP,
+    SET_SCAN,
+};
+
+static const uint16_t k_agc_attack[3] = { 2, 4, 8 };
+static const uint16_t k_agc_release[3] = { 96, 140, 200 };
+static const char *const k_agc_rate_name[3] = { "FAST", "NORMAL", "SLOW" };
+static const char *const k_am_bw_name[7] = { "6k", "4k", "3k", "2k", "1k", "1.8k", "2.5k" };
+
+static uint8_t s_agc_on;
+static uint8_t s_agc_rate;
+static uint8_t s_am_bw;
+static uint8_t s_antcap_manual;
+static uint16_t s_antcap_value;
+static int s_set_idx;
+
+/* 天线电容扫描进度（UI 任务读取） */
+static volatile bool s_scan_active;
+static volatile bool s_scan_request;
+static volatile int s_scan_cap;
+static volatile int s_scan_lo;
+static volatile int s_scan_hi;
+static volatile int s_scan_best_cap;
+
 /* ============================ 工具函数 ============================ */
 
 static const char *band_name(si4732_band_t band)
@@ -123,6 +154,7 @@ static const char *field_name(field_t f)
     case FIELD_BFO:    return "BFO";
     case FIELD_MUTE:   return "MUTE";
     case FIELD_RDS:    return "RDS";
+    case FIELD_SET:    return "SET";
     default:           return "?";
     }
 }
@@ -393,6 +425,103 @@ static void band_restore_freq(si4732_band_t band)
     }
 }
 
+/* 把 AGC / AM 信道滤波 / 天线电容设置写进芯片。
+ * AGC 与 AM 滤波器只在 AM 系列生效，FM 下跳过。 */
+static void radio_apply_dsp_settings(void)
+{
+    if (!s_radio_ready) {
+        return;
+    }
+
+    (void)si4732_set_antcap(s_antcap_manual != 0, s_antcap_value);
+
+    if (si4732_get_band() == SI4732_BAND_FM) {
+        return;
+    }
+    (void)si4732_set_agc_rates(k_agc_attack[s_agc_rate], k_agc_release[s_agc_rate]);
+    (void)si4732_set_agc(s_agc_on != 0, s_agc_on ? 0 : 12);
+    (void)si4732_set_am_channel_filter(s_am_bw);
+}
+
+/* 天线调谐电容扫描：粗扫 + 峰值附近细扫，按 RSSI/SNR 打分。
+ * SW 的 ANTCAP 由手册固定为 1，直接拒绝。 */
+static void antcap_scan(void)
+{
+    if (!s_radio_ready) {
+        return;
+    }
+
+    const si4732_band_t band = si4732_get_band();
+    if (band == SI4732_BAND_SW) {
+        ESP_LOGW(TAG, "SW 波段的 ANTCAP 固定为 1，无法扫描");
+        return;
+    }
+
+    const bool fm = (band == SI4732_BAND_FM);
+    const uint32_t freq = si4732_get_frequency();
+    const int lo = 1;
+    const int hi = fm ? 191 : 143;
+
+    ESP_LOGI(TAG, "开始扫描天线电容：%s %lukHz，范围 %d~%d",
+             band_name(band), (unsigned long)freq, lo, hi);
+
+    s_scan_active = true;
+    s_scan_lo = lo;
+    s_scan_hi = hi;
+    s_scan_best_cap = 0;
+
+    int best_cap = 0;
+    int best_score = -1;
+    int coarse_step = fm ? 4 : 8;
+
+    for (int pass = 0; pass < 2; pass++) {
+        const int a = (pass == 0) ? lo : ((best_cap - 4 > lo) ? best_cap - 4 : lo);
+        const int b = (pass == 0) ? hi : ((best_cap + 4 < hi) ? best_cap + 4 : hi);
+        const int step = (pass == 0) ? coarse_step : 1;
+
+        for (int cap = a; cap <= b; cap += step) {
+            s_scan_cap = cap;
+
+            if (si4732_tune_ex(freq, cap) != ESP_OK) {
+                continue;
+            }
+            vTaskDelay(pdMS_TO_TICKS(15));
+
+            si4732_status_t st;
+            if (si4732_get_status(&st) != ESP_OK) {
+                continue;
+            }
+
+            const int score = (int)st.rssi * 2 + (int)st.snr * 3;
+            if (score > best_score) {
+                best_score = score;
+                best_cap = cap;
+                s_scan_best_cap = cap;
+            }
+        }
+    }
+
+    s_scan_active = false;
+
+    if (best_score < 0) {
+        ESP_LOGW(TAG, "扫描失败，恢复自动电容");
+        s_antcap_manual = 0;
+        s_antcap_value = 0;
+        (void)si4732_set_antcap(false, 0);
+        (void)si4732_tune(freq);
+        return;
+    }
+
+    s_antcap_manual = 1;
+    s_antcap_value = (uint16_t)best_cap;
+    (void)si4732_set_antcap(true, (uint16_t)best_cap);
+    (void)si4732_tune(freq);
+    settings_mark_dirty();
+
+    ESP_LOGI(TAG, "扫描完成：最佳 ANTCAP=%d，得分 %d（RSSI×2+SNR×3）",
+             best_cap, best_score);
+}
+
 static int s_status_fail = 0;
 
 static bool status_refresh(void)
@@ -511,6 +640,7 @@ static void adjust_band(int delta)
 
     if (si4732_set_band(order[idx]) == ESP_OK) {
         band_restore_freq(order[idx]);
+        radio_apply_dsp_settings();
         settings_mark_dirty();
     }
     s_step_idx = default_step_index();
@@ -526,6 +656,46 @@ static void adjust_bw(int delta)
     }
     (void)si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)bw);
     s_band_bw[si4732_get_band()] = (uint8_t)bw;
+    settings_mark_dirty();
+}
+
+/* SET 页：旋转改当前选项的值 */
+static void adjust_set_value(int delta)
+{
+    const bool fm = (si4732_get_band() == SI4732_BAND_FM);
+
+    switch (s_set_idx) {
+    case SET_AGC:
+        s_agc_on = (delta > 0) ? 1 : 0;
+        break;
+    case SET_AGCR:
+        s_agc_rate = (uint8_t)((s_agc_rate + ((delta > 0) ? 1 : 2)) % 3);
+        break;
+    case SET_AMBW:
+        s_am_bw = (uint8_t)((s_am_bw + ((delta > 0) ? 1 : 6)) % 7);
+        break;
+    case SET_ANTCAP: {
+        int v = s_antcap_manual ? (int)s_antcap_value : 0;
+        const int max = fm ? 191 : 143;
+
+        v += (delta > 0) ? 1 : -1;
+        if (v <= 0) {
+            s_antcap_manual = 0;
+            s_antcap_value = 0;
+        } else {
+            if (v > max) {
+                v = max;
+            }
+            s_antcap_manual = 1;
+            s_antcap_value = (uint16_t)v;
+        }
+        break;
+    }
+    default:
+        return;
+    }
+
+    radio_apply_dsp_settings();
     settings_mark_dirty();
 }
 
@@ -619,6 +789,13 @@ static void radio_apply_boot_settings(void)
         s_band_bw[i] = s_boot_settings.band_bw[i];
     }
 
+    /* SET 页设置 */
+    s_agc_on = s_boot_settings.agc_on;
+    s_agc_rate = s_boot_settings.agc_rate;
+    s_am_bw = s_boot_settings.am_bw;
+    s_antcap_manual = s_boot_settings.antcap_manual;
+    s_antcap_value = s_boot_settings.antcap_value;
+
     si4732_band_t band = (si4732_band_t)s_boot_settings.band;
     if (band >= SI4732_BAND_COUNT) {
         band = SI4732_BAND_FM;
@@ -645,6 +822,9 @@ static void radio_apply_boot_settings(void)
     if (si4732_set_band(band) != ESP_OK) {
         ESP_LOGW(TAG, "恢复波段 %s 失败", band_name(band));
     }
+
+    /* 天线电容 / AGC / AM 滤波需要在波段设置之后写入 */
+    radio_apply_dsp_settings();
 
     if (si4732_tune(freq_khz) != ESP_OK) {
         uint32_t default_khz = 0;
@@ -684,6 +864,11 @@ static void radio_save_settings(void)
         .volume = si4732_get_volume(),
         .mute = s_muted,
         .bw = (uint8_t)si4732_ssb_get_bandwidth(),
+        .agc_on = s_agc_on,
+        .agc_rate = s_agc_rate,
+        .am_bw = s_am_bw,
+        .antcap_manual = s_antcap_manual,
+        .antcap_value = s_antcap_value,
     };
 
     for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
@@ -806,6 +991,15 @@ static void radio_task(void *arg)
             continue;
         }
 
+        /* ---------- 串口请求的天线电容扫描 ---------- */
+        if (s_scan_request) {
+            s_scan_request = false;
+            antcap_scan();
+            last_count = encoder_get_count();
+            status_refresh();
+            continue;
+        }
+
         /* ---------- 旋转：选字段 / 改值 ---------- */
         const int32_t count = encoder_get_count();
         const int32_t delta = count - last_count;
@@ -814,13 +1008,18 @@ static void radio_task(void *arg)
         if (delta != 0) {
             note_activity();
             if (!s_editing) {
-                int f = (int)s_field + ((delta > 0) ? 1 : -1);
-                if (f < 0) {
-                    f = FIELD_COUNT - 1;
-                } else if (f >= FIELD_COUNT) {
-                    f = 0;
+                if (s_field == FIELD_SET) {
+                    /* SET 页内：旋转选择设置项 */
+                    s_set_idx = (s_set_idx + ((delta > 0) ? 1 : SET_ITEMS - 1)) % SET_ITEMS;
+                } else {
+                    int f = (int)s_field + ((delta > 0) ? 1 : -1);
+                    if (f < 0) {
+                        f = FIELD_COUNT - 1;
+                    } else if (f >= FIELD_COUNT) {
+                        f = 0;
+                    }
+                    s_field = (field_t)f;
                 }
-                s_field = (field_t)f;
             } else {
                 switch (s_field) {
                 case FIELD_FREQ:   adjust_frequency((int)delta); break;
@@ -830,6 +1029,7 @@ static void radio_task(void *arg)
                 case FIELD_SSB:    adjust_ssb((int)delta); break;
                 case FIELD_BFO:    adjust_bfo((int)delta); break;
                 case FIELD_MUTE:   radio_set_mute(delta > 0); break;
+                case FIELD_SET:    adjust_set_value((int)delta); break;
                 default: break;
                 }
             }
@@ -856,8 +1056,8 @@ static void radio_task(void *arg)
                 /* 频率编辑时双击循环步进 */
                 const uint8_t n = step_count_current();
                 s_step_idx = (uint8_t)((s_step_idx + 1) % (n ? n : 1));
-            } else if (!s_editing) {
-                /* 未编辑时双击：向上自动搜台 */
+            } else if (!s_editing && s_field != FIELD_SET) {
+                /* 未编辑时双击：向上自动搜台（SET 页不搜台） */
                 do_seek(true);
             }
             s_status_dirty = true;
@@ -866,8 +1066,15 @@ static void radio_task(void *arg)
 
         if (events & ENCODER_EVENT_SW_SHORT) {
             if (!s_editing) {
-                /* RDS 页只显示，不进入编辑 */
-                if (s_field != FIELD_RDS) {
+                if (s_field == FIELD_SET) {
+                    /* SET 页：SCAN 项直接执行，其它项进入编辑 */
+                    if (s_set_idx == SET_SCAN) {
+                        antcap_scan();
+                    } else {
+                        s_editing = true;
+                    }
+                } else if (s_field != FIELD_RDS) {
+                    /* RDS 页只显示，不进入编辑 */
                     s_editing = true;
                     if (s_field == FIELD_FREQ) {
                         const uint8_t n = step_count_current();
@@ -887,6 +1094,9 @@ static void radio_task(void *arg)
             if (s_editing) {
                 /* 编辑中长按：退出编辑并回到频率 */
                 s_editing = false;
+                s_field = FIELD_FREQ;
+            } else if (s_field == FIELD_SET) {
+                /* SET 页长按：退出设置页 */
                 s_field = FIELD_FREQ;
             } else {
                 /* 未编辑时长按：向下自动搜台 */
@@ -1005,6 +1215,71 @@ static void render_rds_page(u8g2_t *u)
     }
 }
 
+/* ============================ SET 设置页 ============================ */
+
+static void render_set_page(u8g2_t *u)
+{
+    static const int left_items[3] = { SET_AGC, SET_AMBW, SET_SCAN };
+    static const int right_items[3] = { SET_AGCR, SET_ANTCAP, -1 };
+    static const char *const rate_short[3] = { "FAST", "NORM", "SLOW" };
+
+    u8g2_SetFont(u, u8g2_font_6x10_tf);
+
+    for (int row = 0; row < 3; row++) {
+        const uint8_t y = (uint8_t)(42 + row * 10);
+
+        for (int col = 0; col < 2; col++) {
+            const int item = (col == 0) ? left_items[row] : right_items[row];
+            const uint8_t x = (col == 0) ? 0 : 64;
+            char cell[16];
+
+            if (item < 0) {
+                /* 第 3 行右侧显示 SSB 带宽（只读，BW 字段里改） */
+                snprintf(cell, sizeof(cell), "SSB  %s",
+                         bw_text((uint8_t)si4732_ssb_get_bandwidth()));
+            } else {
+                switch (item) {
+                case SET_AGC:
+                    snprintf(cell, sizeof(cell), "AGC  %s", s_agc_on ? "ON" : "OFF");
+                    break;
+                case SET_AGCR:
+                    snprintf(cell, sizeof(cell), "RATE %s", rate_short[s_agc_rate]);
+                    break;
+                case SET_AMBW:
+                    snprintf(cell, sizeof(cell), "AM   %s", k_am_bw_name[s_am_bw]);
+                    break;
+                case SET_ANTCAP:
+                    if (s_antcap_manual) {
+                        snprintf(cell, sizeof(cell), "CAP  %u", (unsigned)s_antcap_value);
+                    } else {
+                        snprintf(cell, sizeof(cell), "CAP  AUTO");
+                    }
+                    break;
+                default:
+                    if (s_scan_active) {
+                        snprintf(cell, sizeof(cell), "SCAN %d", (int)s_scan_cap);
+                    } else {
+                        snprintf(cell, sizeof(cell), "SCAN >");
+                    }
+                    break;
+                }
+            }
+
+            u8g2_DrawStr(u, x, y, cell);
+
+            if (item >= 0 && s_field == FIELD_SET && s_set_idx == item) {
+                u8g2_SetDrawColor(u, 2);
+                if (s_editing) {
+                    u8g2_DrawBox(u, x, (uint8_t)(y - 8), 64, 10);
+                } else {
+                    u8g2_DrawBox(u, x, (uint8_t)(y - 8), 6, 10);
+                }
+                u8g2_SetDrawColor(u, 1);
+            }
+        }
+    }
+}
+
 static void render_ui(const si4732_status_t *st)
 {
     u8g2_t *u = oled_get_u8g2();
@@ -1061,7 +1336,13 @@ static void render_ui(const si4732_status_t *st)
 
     /* ---------- 中区：状态行 ---------- */
     u8g2_SetFont(u, u8g2_font_6x10_tf);
-    if (s_editing && s_field == FIELD_FREQ) {
+    if (s_scan_active) {
+        snprintf(line, sizeof(line), "SCAN %d/%d B%d",
+                 (int)s_scan_cap, (int)s_scan_hi, (int)s_scan_best_cap);
+    } else if (s_field == FIELD_SET) {
+        snprintf(line, sizeof(line), "%s %s  SET",
+                 band_name(st->band), ssb_name());
+    } else if (s_editing && s_field == FIELD_FREQ) {
         snprintf(line, sizeof(line), "%s %s  STEP %s",
                  band_name(st->band), ssb_name(),
                  step_text(step_hz_current()));
@@ -1097,9 +1378,11 @@ static void render_ui(const si4732_status_t *st)
 
     u8g2_DrawHLine(u, 0, 34, OLED_WIDTH);
 
-    /* ---------- 下区：RDS 页或 3 行 × 2 列字段 ---------- */
+    /* ---------- 下区：RDS 页 / SET 页 / 3 行 × 2 列字段 ---------- */
     if (s_field == FIELD_RDS) {
         render_rds_page(u);
+    } else if (s_field == FIELD_SET) {
+        render_set_page(u);
     } else {
         static const field_t left_fields[3] = {
             FIELD_BAND, FIELD_BW, FIELD_BFO,
@@ -1178,6 +1461,14 @@ typedef struct {
     bool patch_ok;
     uint32_t rds_gen;
     bool rds_ps;
+    int8_t set_idx;
+    uint8_t agc_on;
+    uint8_t agc_rate;
+    uint8_t am_bw;
+    uint8_t antcap_manual;
+    uint16_t antcap_value;
+    bool scan_active;
+    int16_t scan_cap;
 } ui_view_t;
 
 static ui_view_t s_last_view;
@@ -1201,6 +1492,14 @@ static ui_view_t make_view(const si4732_status_t *st)
         .patch_ok = (si4732_get_patch_id() != 0),
         .rds_gen = rds_get_generation(),
         .rds_ps = rds_has_ps(),
+        .set_idx = (int8_t)s_set_idx,
+        .agc_on = s_agc_on,
+        .agc_rate = s_agc_rate,
+        .am_bw = s_am_bw,
+        .antcap_manual = s_antcap_manual,
+        .antcap_value = s_antcap_value,
+        .scan_active = s_scan_active,
+        .scan_cap = (int16_t)s_scan_cap,
     };
     return v;
 }
@@ -1212,7 +1511,12 @@ static bool view_changed(const ui_view_t *a, const ui_view_t *b)
         a->volume != b->volume || a->muted != b->muted ||
         a->editing != b->editing || a->bfo != b->bfo ||
         a->bw != b->bw || a->patch_ok != b->patch_ok ||
-        a->rds_gen != b->rds_gen || a->rds_ps != b->rds_ps) {
+        a->rds_gen != b->rds_gen || a->rds_ps != b->rds_ps ||
+        a->set_idx != b->set_idx || a->agc_on != b->agc_on ||
+        a->agc_rate != b->agc_rate || a->am_bw != b->am_bw ||
+        a->antcap_manual != b->antcap_manual ||
+        a->antcap_value != b->antcap_value ||
+        a->scan_active != b->scan_active || a->scan_cap != b->scan_cap) {
         return true;
     }
 
@@ -1353,6 +1657,7 @@ static void console_set_band(si4732_band_t band)
         return;
     }
     band_restore_freq(band);
+    radio_apply_dsp_settings();
     settings_mark_dirty();
     status_refresh();
     console_print_status();
@@ -1373,6 +1678,7 @@ static void console_set_ssb(bool usb)
             return;
         }
         band_restore_freq(SI4732_BAND_SW);
+        radio_apply_dsp_settings();
         settings_mark_dirty();
     }
 
@@ -1391,6 +1697,8 @@ static void console_help(void)
     ESP_LOGI(TAG, "命令: f101100(FM kHz) a1000(MW) s9700(SW) l200(LW)");
     ESP_LOGI(TAG, "      fm/am/sw/lw 切换波段 | v 状态 | vol40 音量 | mute/mute0/mute1");
     ESP_LOGI(TAG, "      usb/lsb 进入 SSB | ssb0 退出 SSB | bfo150 设置BFO(Hz) | bw0..5 带宽");
+    ESP_LOGI(TAG, "      agc0/agc1 AGC开关 | agcr0..2 速度 | ambw0..6 AM带宽");
+    ESP_LOGI(TAG, "      cap0=自动 capN=手动天线电容 | scan 扫描天线电容");
     ESP_LOGI(TAG, "      i2c/diag 扫描总线 | save 立即保存设置 | fw 读取芯片/补丁版本 | mem 内存");
 }
 
@@ -1538,6 +1846,77 @@ static void console_handle_line(char *line)
         return;
     }
 
+    if (!strncmp(line, "agcr", 4)) {
+        const int rate = atoi(line + 4);
+        if (rate < 0 || rate > 2) {
+            ESP_LOGW(TAG, "AGC 速度 0=快 1=正常 2=慢");
+            return;
+        }
+        s_agc_rate = (uint8_t)rate;
+        radio_apply_dsp_settings();
+        settings_mark_dirty();
+        ESP_LOGI(TAG, "AGC 速度 = %s（启动 %ums / 释放 %ums）",
+                 k_agc_rate_name[rate], k_agc_attack[rate], k_agc_release[rate]);
+        return;
+    }
+
+    if (!strncmp(line, "agc", 3)) {
+        if (line[3] == '0' || line[3] == '1') {
+            s_agc_on = (uint8_t)(line[3] - '0');
+            radio_apply_dsp_settings();
+            settings_mark_dirty();
+            ESP_LOGI(TAG, "AGC = %s", s_agc_on ? "ON" : "OFF");
+        } else {
+            ESP_LOGI(TAG, "AGC = %s，速度 %s（agc0/agc1 切换）",
+                     s_agc_on ? "ON" : "OFF", k_agc_rate_name[s_agc_rate]);
+        }
+        return;
+    }
+
+    if (!strncmp(line, "ambw", 4)) {
+        const int bw = atoi(line + 4);
+        if (bw < 0 || bw > 6) {
+            ESP_LOGW(TAG, "AM 带宽 0=6k 1=4k 2=3k 3=2k 4=1k 5=1.8k 6=2.5k");
+            return;
+        }
+        s_am_bw = (uint8_t)bw;
+        radio_apply_dsp_settings();
+        settings_mark_dirty();
+        ESP_LOGI(TAG, "AM 信道滤波 = %s", k_am_bw_name[bw]);
+        return;
+    }
+
+    if (!strncmp(line, "cap", 3)) {
+        const int v = atoi(line + 3);
+        const int max = (si4732_get_band() == SI4732_BAND_FM) ? 191 : 143;
+
+        if (v <= 0) {
+            s_antcap_manual = 0;
+            s_antcap_value = 0;
+            ESP_LOGI(TAG, "天线电容 = AUTO");
+        } else if (v > max) {
+            ESP_LOGW(TAG, "天线电容范围 0~%d（0=AUTO）", max);
+            return;
+        } else {
+            s_antcap_manual = 1;
+            s_antcap_value = (uint16_t)v;
+            ESP_LOGI(TAG, "天线电容 = %d", v);
+        }
+        radio_apply_dsp_settings();
+        settings_mark_dirty();
+        return;
+    }
+
+    if (!strcmp(line, "scan")) {
+        if (!s_radio_ready) {
+            ESP_LOGW(TAG, "Si4732 尚未就绪");
+            return;
+        }
+        s_scan_request = true;
+        ESP_LOGI(TAG, "已请求天线电容扫描，稍候 ...");
+        return;
+    }
+
     if (!strcmp(line, "+") || !strcmp(line, "seek+")) {
         if (s_radio_ready) {
             (void)si4732_seek(true);
@@ -1581,7 +1960,12 @@ static void console_handle_line(char *line)
             return;
         }
         band_remember_current();
-        if (si4732_set_band(band) != ESP_OK || si4732_tune(freq) != ESP_OK) {
+        if (si4732_set_band(band) != ESP_OK) {
+            ESP_LOGE(TAG, "调谐失败");
+            return;
+        }
+        radio_apply_dsp_settings();
+        if (si4732_tune(freq) != ESP_OK) {
             ESP_LOGE(TAG, "调谐失败");
             return;
         }

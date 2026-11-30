@@ -30,6 +30,7 @@ static const char *TAG = "SI4732";
 #define CMD_AM_SEEK_START       0x41
 #define CMD_AM_TUNE_STATUS      0x42
 #define CMD_AM_RSQ_STATUS       0x43
+#define CMD_AM_AGC_OVERRIDE     0x48
 
 /* ============================ 属性号 ============================ */
 #define PROP_SSB_BFO            0x0100
@@ -48,6 +49,9 @@ static const char *TAG = "SI4732";
 #define PROP_AM_SEEK_FREQ_SPACING 0x3402
 #define PROP_AM_SEEK_SNR_THRESHOLD 0x3403
 #define PROP_AM_SEEK_RSSI_THRESHOLD 0x3404
+#define PROP_AM_CHANNEL_FILTER  0x3102
+#define PROP_AM_AGC_ATTACK_RATE 0x3702
+#define PROP_AM_AGC_RELEASE_RATE 0x3703
 #define PROP_RX_VOLUME          0x4000
 #define PROP_RX_HARD_MUTE       0x4001
 
@@ -101,6 +105,10 @@ static int16_t s_bfo_hz = 0;
 /* 默认 3kHz，与 Pocket-FT8 / SI4735 Touchscreen 的
  * setSSBConfig(2, 1, 0, 1, 0, 1) 一致；1.2kHz 会切掉 FT8 的高音频音调 */
 static si4732_ssb_bandwidth_t s_ssb_bw = SI4732_SSB_BW_3K0;
+
+/* 手动天线调谐电容（ANTCAP） */
+static bool s_antcap_manual = false;
+static uint16_t s_antcap_value = 0;
 
 /* 调谐完成状态：STC 是一次性中断标志，读状态时可能已被清零，
  * 所以单独保存“最近一次 tune/seek 是否成功完成”。 */
@@ -751,7 +759,7 @@ static esp_err_t si4732_wait_tune_done(bool fm, uint8_t *rssi, uint8_t *snr)
     }
 }
 
-esp_err_t si4732_tune(uint32_t freq_khz)
+esp_err_t si4732_tune_ex(uint32_t freq_khz, int antcap_override)
 {
     uint32_t min_khz = 0, max_khz = 0;
     si4732_band_info(s_band, &min_khz, &max_khz, NULL, NULL);
@@ -771,15 +779,33 @@ esp_err_t si4732_tune(uint32_t freq_khz)
         0x00,                       /* ARG1：不启用软静音等选项 */
         (uint8_t)(chip_freq >> 8),
         (uint8_t)(chip_freq & 0xFF),
-        0x00,                       /* ANTCAPH */
+        0x00,                       /* ANTCAPH（AM）/ ANTCAP（FM） */
         0x00,                       /* ANTCAPL */
     };
     size_t cmd_len = 5;     /* FM: CMD + ARG1 + FREQH + FREQL + ANTCAP */
 
-    /* AM_TUNE_FREQ 必须带天线调谐电容参数（AN332 与 PU2CLR 库一致）：
-     * 短波（>1800kHz）给 ANTCAPL=1，其余为 0（自动选择） */
-    if (!fm) {
-        cmd[5] = (freq_khz > 1800) ? 1 : 0;
+    if (fm) {
+        /* FM ANTCAP 单字节：0=自动，1~191=手动 */
+        uint8_t cap = 0;
+        if (antcap_override >= 0) {
+            cap = (uint8_t)antcap_override;
+        } else if (s_antcap_manual) {
+            cap = (uint8_t)s_antcap_value;
+        }
+        cmd[4] = cap;
+    } else {
+        /* AM ANTCAP 两字节：0=自动，1~6143=手动；
+         * SW 按 AN332 固定 ANTCAPH=0、ANTCAPL=1，手动值不生效。 */
+        uint16_t cap;
+        if (antcap_override >= 0) {
+            cap = (uint16_t)antcap_override;
+        } else if (s_antcap_manual && s_band != SI4732_BAND_SW) {
+            cap = s_antcap_value;
+        } else {
+            cap = (freq_khz > 1800) ? 1 : 0;
+        }
+        cmd[4] = (uint8_t)(cap >> 8);
+        cmd[5] = (uint8_t)(cap & 0xFF);
         cmd_len = 6;
 
         /* SSB 模式：AM_TUNE_FREQ ARG1 的 D7:D6 = USBLSB
@@ -799,6 +825,54 @@ esp_err_t si4732_tune(uint32_t freq_khz)
         s_tuned = true;
     }
     return err;
+}
+
+esp_err_t si4732_tune(uint32_t freq_khz)
+{
+    return si4732_tune_ex(freq_khz, -1);
+}
+
+esp_err_t si4732_set_antcap(bool manual, uint16_t value)
+{
+    s_antcap_manual = manual;
+    s_antcap_value = value;
+    return ESP_OK;
+}
+
+bool si4732_get_antcap(bool *manual, uint16_t *value)
+{
+    if (manual != NULL) {
+        *manual = s_antcap_manual;
+    }
+    if (value != NULL) {
+        *value = s_antcap_value;
+    }
+    return s_antcap_manual;
+}
+
+esp_err_t si4732_set_agc(bool enable, uint8_t index)
+{
+    /* AM_AGC_OVERRIDE (0x48)：ARG1 bit0 = AGCDIS，ARG2 = AGCIDX */
+    const uint8_t cmd[3] = {
+        CMD_AM_AGC_OVERRIDE,
+        (uint8_t)(enable ? 0x00 : 0x01),
+        index,
+    };
+    return si4732_exec(cmd, sizeof(cmd), NULL, 0);
+}
+
+esp_err_t si4732_set_agc_rates(uint16_t attack_ms, uint16_t release_ms)
+{
+    ESP_RETURN_ON_ERROR(si4732_set_property(PROP_AM_AGC_ATTACK_RATE, attack_ms),
+                        TAG, "设置 AGC 启动时间失败");
+    return si4732_set_property(PROP_AM_AGC_RELEASE_RATE, release_ms);
+}
+
+esp_err_t si4732_set_am_channel_filter(uint8_t filter)
+{
+    ESP_RETURN_ON_FALSE(filter <= 6, ESP_ERR_INVALID_ARG, TAG,
+                        "AM 信道滤波索引 0~6");
+    return si4732_set_property(PROP_AM_CHANNEL_FILTER, filter);
 }
 
 esp_err_t si4732_seek(bool up)

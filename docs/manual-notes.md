@@ -202,7 +202,27 @@
 - 用 `FM_RDS_CONFIG` 的 BLETH 过滤不可纠正组；
 - 只在 FM 波段轮询，AM/SW/LW 不适用。
 
-## 9. 本板实测结论
+## 9. ANTCAP（天线调谐电容）
+
+来源：AN332 `AM_TUNE_FREQ` / `FM_TUNE_FREQ` 的 ANTCAP 参数说明。
+
+### AM / SW / LW（AM_TUNE_FREQ ARG4/ARG5）
+
+- `ANTCAPH[15:8]` + `ANTCAPL[7:0]` 组成 16 位值；
+- `0` = 自动选择电容；
+- 非 0 = 手动：`C = 95 fF × ANTCAP + 7 pF`；
+- 手动范围 1–6143；
+- **SW 模式特别说明**：`ANTCAPH` 必须为 0，`ANTCAPL` 必须为 1；
+  - 因此 SW 下 ANTCAP 实际固定在 1（约 7 pF），做扫描不会改变接收；
+- MW/LW 可以用 0–143 左右的值扫描，寻找 RSSI/SNR 峰值（需要 AMI 天线）。
+
+### FM（FM_TUNE_FREQ ARG5）
+
+- `ANTCAP` 单字节：`0` = 自动，`1–191` = 手动；
+- 可用 0–191 扫描 FM 天线电容，找 RSSI/SNR 峰值；
+- 本板天线接 FMI（6 脚），FM 扫描有意义。
+
+## 10. 本板实测结论
 
 
 - Si4732 模块**直接焊死**，当前可以正常收音，不再改动硬件；
@@ -211,7 +231,7 @@
 - 外部 RCLK 由 ESP32 GPIO5 提供 32.768 kHz，`XOSCEN=0`；
 - GPO2/INTB（3 脚）外部 10 kΩ 下拉，GPO1（4 脚）复位时由 GPIO3 拉高。
 
-## 10. 参考
+## 11. 参考
 
 - `Si4732-A10.pdf`（3 页 short datasheet）
 - `AN332.pdf`（180 页，属性 0x0201/0x0202、总线模式、RCLK 时序）
