@@ -1,22 +1,60 @@
 #include "led.h"
 
+#include "driver/ledc.h"
+
+/* LEDC 资源：RCLK 使用 TIMER_1 / CHANNEL_1，这里用 TIMER_0 / CHANNEL_0 */
+#define LED_LEDC_MODE       LEDC_LOW_SPEED_MODE
+#define LED_LEDC_TIMER      LEDC_TIMER_0
+#define LED_LEDC_CHANNEL    LEDC_CHANNEL_0
+
+#define LED_PWM_FREQ_HZ     5000
+#define LED_PWM_RESOLUTION  LEDC_TIMER_8_BIT
+#define LED_PWM_FULL        ((1u << LED_PWM_RESOLUTION) - 1u)
+
+/* 按 LED_ACTIVE_LEVEL 和亮度百分比算出 LEDC 占空比 */
+static uint32_t led_duty_for(bool on)
+{
+    uint32_t brightness = LED_BRIGHTNESS_PERCENT;
+    if (brightness > 100) {
+        brightness = 100;
+    }
+
+    const uint32_t bright_duty = (brightness * LED_PWM_FULL) / 100u;
+
+    /* 低电平点亮：点亮时占空比 = 全高 - 亮度；熄灭时保持高电平 */
+    if (LED_ACTIVE_LEVEL == 0) {
+        return on ? (LED_PWM_FULL - bright_duty) : LED_PWM_FULL;
+    }
+    return on ? bright_duty : 0;
+}
+
 void led_init(void)
 {
-    gpio_config_t io_conf = {
-        .pin_bit_mask = 1ULL << LED_GPIO_PIN,   // 只配置 LED 所在引脚
-        .mode = GPIO_MODE_OUTPUT,               // 推挽输出模式
-        .pull_up_en = GPIO_PULLUP_DISABLE,      // 不启用内部上拉
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,  // 不启用内部下拉
-        .intr_type = GPIO_INTR_DISABLE,         // 不使用中断
+    const ledc_timer_config_t timer_cfg = {
+        .speed_mode = LED_LEDC_MODE,
+        .duty_resolution = LED_PWM_RESOLUTION,
+        .timer_num = LED_LEDC_TIMER,
+        .freq_hz = LED_PWM_FREQ_HZ,
+        .clk_cfg = LEDC_AUTO_CLK,
     };
+    ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
 
-    ESP_ERROR_CHECK(gpio_config(&io_conf));     // 应用引脚配置
-    led_set(false);                             // 初始化后默认熄灭
+    const ledc_channel_config_t channel_cfg = {
+        .gpio_num = LED_GPIO_PIN,
+        .speed_mode = LED_LEDC_MODE,
+        .channel = LED_LEDC_CHANNEL,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LED_LEDC_TIMER,
+        .duty = led_duty_for(false),
+        .hpoint = 0,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&channel_cfg));
+
+    led_set(false);     /* 初始化后默认熄灭 */
 }
 
 void led_set(bool on)
 {
-    // LED_ACTIVE_LEVEL 为 1 时高电平点亮，为 0 时低电平点亮
-    int level = on ? LED_ACTIVE_LEVEL : !LED_ACTIVE_LEVEL;
-    ESP_ERROR_CHECK(gpio_set_level(LED_GPIO_PIN, level));
+    ESP_ERROR_CHECK(ledc_set_duty(LED_LEDC_MODE, LED_LEDC_CHANNEL, led_duty_for(on)));
+    ESP_ERROR_CHECK(ledc_update_duty(LED_LEDC_MODE, LED_LEDC_CHANNEL));
 }

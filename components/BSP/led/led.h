@@ -18,7 +18,11 @@
 // 若你的板子是高电平点亮，把这里改成 1
 #define LED_ACTIVE_LEVEL    0
 
-// 初始化 LED 引脚为推挽输出，默认熄灭
+// LED 亮度百分比（0~100），只影响“点亮”时的亮度，不改变闪烁节奏。
+// 觉得太亮就调小，例如 5 / 10 / 20。
+#define LED_BRIGHTNESS_PERCENT  10
+
+// 初始化 LED（LEDC PWM，默认熄灭）
 void led_init(void);
 
 // 按布尔值控制：true 点亮，false 熄灭
