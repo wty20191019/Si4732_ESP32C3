@@ -145,7 +145,65 @@
 7. **两个 3.3 V LDO 并联**：会互相灌电流/振荡，只能保留一个 3.3 V 源；
 8. **两节 1.5 V 干电池**：带不动 ESP32 + OLED + Si4732。
 
-## 8. 本板实测结论
+## 8. RDS（FM 专用）
+
+来源：AN332 第 27–28、52–53、149–167 页；PU2CLR SI4735 `setRdsConfig/getRdsStatus`。
+
+### 命令 0x24 FM_RDS_STATUS
+
+- 参数 ARG1：`STATUSONLY`(bit2)、`MTFIFO`(bit1)、`INTACK`(bit0)。
+- 响应 **13 字节**：
+
+| 字节 | 内容 |
+|---|---|
+| RESP0 | STATUS（CTS/ERR/RDSINT） |
+| RESP1 | RDSNEWBLOCKB / RDSNEWBLOCKA / RDSSYNCFOUND / RDSSYNCLOST / RDSRECV |
+| RESP2 | GRPLOST / RDSSYNC |
+| RESP3 | RDSFIFOUSED（FIFO 里剩余组数） |
+| RESP4–5 | BLOCKA（PI） |
+| RESP6–7 | BLOCKB（组类型/版本/PTY/地址） |
+| RESP8–9 | BLOCKC |
+| RESP10–11 | BLOCKD |
+| RESP12 | BLEA/BLEB/BLEC/BLED（各 2 位，3=不可纠正） |
+
+### 属性
+
+| 属性 | 地址 | 说明 |
+|---|---|---|
+| FM_RDS_INT_SOURCE | 0x1500 | 中断源，轮询时写 0 |
+| FM_RDS_INT_FIFO_COUNT | 0x1501 | FIFO 达到多少组触发 RDSRECV；轮询可写 0 |
+| FM_RDS_CONFIG | 0x1502 | BLETHA[15:14] BLETHB[13:12] BLETHC[11:10] BLETHD[9:8] + RDSEN(bit0) |
+
+- 2,2,2,2 + RDSEN=1 → `0xAA01`（不容忍不可纠正错误）；
+- 3,3,3,3 + RDSEN=1 → `0xFF01`（全部接收，可能含错误文本）；
+- FIFO 大小：FMRX 2.0+ 为 25 组，1.0 为 14 组；
+- FM_TUNE_FREQ / SEEK 会自动清空 RDS FIFO。
+
+### 组数据解析
+
+- 组类型 = `BLOCKB[15:12]`；版本 = `BLOCKB[11]`；PTY = `BLOCKB[9:5]`；
+- **0A/0B（PS，8 字符）**：
+  - 段地址 = `BLOCKB[1:0]`（0–3）；
+  - BLOCKD 高字节/低字节 = 该段 2 个字符；
+- **2A（RadioText，最多 64 字符）**：
+  - 段地址 = `BLOCKB[3:0]`（0–15）；
+  - BLOCKC + BLOCKD 共 4 个字符；
+- **2B（RadioText，最多 32 字符）**：
+  - 段地址 = `BLOCKB[3:0]`（0–15）；
+  - BLOCKD 共 2 个字符；
+- **Text A/B 标志** = `BLOCKB[4]`，变化时清空 RT 缓冲；
+- PI = BLOCKA（16 位）；
+- 字符为 ASCII，非可打印字符按空格处理。
+
+### 轮询建议
+
+- RDS 组速率约 11.4 组/秒；
+- 每 **100 ms** 读一次，单次最多读 5 组直到 `RDSFIFOUSED=0`；
+- 用 `FM_RDS_CONFIG` 的 BLETH 过滤不可纠正组；
+- 只在 FM 波段轮询，AM/SW/LW 不适用。
+
+## 9. 本板实测结论
+
 
 - Si4732 模块**直接焊死**，当前可以正常收音，不再改动硬件；
 - 曾测到 SCL（11 脚）对 GND 约 0.1 kΩ，拆下模块后总线恢复，属于模块/焊点短路；
@@ -153,7 +211,7 @@
 - 外部 RCLK 由 ESP32 GPIO5 提供 32.768 kHz，`XOSCEN=0`；
 - GPO2/INTB（3 脚）外部 10 kΩ 下拉，GPO1（4 脚）复位时由 GPIO3 拉高。
 
-## 9. 参考
+## 10. 参考
 
 - `Si4732-A10.pdf`（3 页 short datasheet）
 - `AN332.pdf`（180 页，属性 0x0201/0x0202、总线模式、RCLK 时序）

@@ -23,6 +23,7 @@
 #include "led.h"
 #include "oled_display.h"
 #include "rclk.h"
+#include "rds.h"
 #include "settings.h"
 #include "si4732.h"
 
@@ -66,6 +67,7 @@ typedef enum {
     FIELD_VOLUME,
     FIELD_SSB,
     FIELD_MUTE,
+    FIELD_RDS,
     FIELD_COUNT
 } field_t;
 
@@ -116,6 +118,7 @@ static const char *field_name(field_t f)
     case FIELD_SSB:    return "SSB";
     case FIELD_BFO:    return "BFO";
     case FIELD_MUTE:   return "MUTE";
+    case FIELD_RDS:    return "RDS";
     default:           return "?";
     }
 }
@@ -714,6 +717,7 @@ static void radio_task(void *arg)
 
     int32_t last_count = encoder_get_count();
     TickType_t last_poll = xTaskGetTickCount();
+    TickType_t last_rds_poll = 0;
 
     while (1) {
         /* 通信丢失后重新初始化，而不是一直刷 NACK 日志 */
@@ -791,11 +795,14 @@ static void radio_task(void *arg)
 
         if (events & ENCODER_EVENT_SW_SHORT) {
             if (!s_editing) {
-                s_editing = true;
-                if (s_field == FIELD_FREQ) {
-                    const uint8_t n = step_count_current();
-                    if (s_step_idx >= n) {
-                        s_step_idx = default_step_index();
+                /* RDS 页只显示，不进入编辑 */
+                if (s_field != FIELD_RDS) {
+                    s_editing = true;
+                    if (s_field == FIELD_FREQ) {
+                        const uint8_t n = step_count_current();
+                        if (s_step_idx >= n) {
+                            s_step_idx = default_step_index();
+                        }
                     }
                 }
             } else {
@@ -823,6 +830,13 @@ static void radio_task(void *arg)
         if ((now - last_poll) >= pdMS_TO_TICKS(RADIO_POLL_MS)) {
             last_poll = now;
             status_refresh();
+        }
+
+        /* ---------- RDS 轮询（仅 FM，每 100ms） ---------- */
+        if (si4732_get_band() == SI4732_BAND_FM &&
+            (now - last_rds_poll) >= pdMS_TO_TICKS(100)) {
+            last_rds_poll = now;
+            rds_poll();
         }
 
         /* ---------- 设置延时保存 ---------- */
@@ -870,6 +884,46 @@ static void render_not_ready(u8g2_t *u)
     snprintf(line, sizeof(line), "ERR %s %s", stage, short_error(err));
     u8g2_DrawStr(u, 0, 38, line);
     u8g2_DrawStr(u, 0, 52, "UART0: diag");
+}
+
+/* ============================ RDS 页面 ============================ */
+
+static uint32_t s_rt_scroll = 0;
+
+static void render_rds_page(u8g2_t *u)
+{
+    char line[44];
+
+    u8g2_SetFont(u, u8g2_font_4x6_tf);
+
+    if (si4732_get_band() != SI4732_BAND_FM) {
+        u8g2_DrawStr(u, 0, 48, "RDS: FM ONLY");
+        return;
+    }
+
+    snprintf(line, sizeof(line), "PI %04X  PTY %02d",
+             (unsigned)rds_get_pi(), (unsigned)rds_get_pty());
+    u8g2_DrawStr(u, 0, 42, line);
+
+    snprintf(line, sizeof(line), "PS %s", rds_get_ps());
+    u8g2_DrawStr(u, 0, 50, line);
+
+    const char *rt = rds_get_rt();
+    const int len = (int)strlen(rt);
+
+    if (len > 30) {
+        const int off = (int)(s_rt_scroll % (uint32_t)(len + 1));
+        char win[32];
+        int w = 0;
+        for (int i = 0; i < 30 && off + i < len; i++) {
+            win[w++] = rt[off + i];
+        }
+        win[w] = '\0';
+        u8g2_DrawStr(u, 0, 58, win);
+    } else {
+        snprintf(line, sizeof(line), "RT %s", rt);
+        u8g2_DrawStr(u, 0, 58, line);
+    }
 }
 
 static void render_ui(const si4732_status_t *st)
@@ -936,10 +990,17 @@ static void render_ui(const si4732_status_t *st)
         snprintf(line, sizeof(line), "%s %s  EDIT %s",
                  band_name(st->band), ssb_name(), field_name(s_field));
     } else if (st->band == SI4732_BAND_FM) {
-        snprintf(line, sizeof(line), "%s %s%s  R%u S%u",
-                 band_name(st->band), ssb_name(),
-                 s_muted ? " M" : "",
-                 rssi_txt, snr_txt);
+        if (rds_has_ps()) {
+            snprintf(line, sizeof(line), "%s %s%s R%u S%u",
+                     band_name(st->band), rds_get_ps(),
+                     s_muted ? " M" : "",
+                     rssi_txt, snr_txt);
+        } else {
+            snprintf(line, sizeof(line), "%s%s  R%u S%u",
+                     band_name(st->band),
+                     s_muted ? " M" : "",
+                     rssi_txt, snr_txt);
+        }
     } else {
         /* AM/SW/LW 显示补丁状态：P:OK = 补丁在跑，P:0 = 未加载/丢失 */
         snprintf(line, sizeof(line), "%s %s P:%s%s R%u S%u",
@@ -957,15 +1018,18 @@ static void render_ui(const si4732_status_t *st)
 
     u8g2_DrawHLine(u, 0, 34, OLED_WIDTH);
 
-    /* ---------- 下区：3 行 × 2 列，六个字段同时显示 ---------- */
-    static const field_t left_fields[3] = {
-        FIELD_BAND, FIELD_BW, FIELD_BFO,
-    };
-    static const field_t right_fields[3] = {
-        FIELD_VOLUME, FIELD_SSB, FIELD_MUTE,
-    };
+    /* ---------- 下区：RDS 页或 3 行 × 2 列字段 ---------- */
+    if (s_field == FIELD_RDS) {
+        render_rds_page(u);
+    } else {
+        static const field_t left_fields[3] = {
+            FIELD_BAND, FIELD_BW, FIELD_BFO,
+        };
+        static const field_t right_fields[3] = {
+            FIELD_VOLUME, FIELD_SSB, FIELD_MUTE,
+        };
 
-    for (int row = 0; row < 3; row++) {
+        for (int row = 0; row < 3; row++) {
         const uint8_t y = (uint8_t)(42 + row * 10);
 
         for (int col = 0; col < 2; col++) {
@@ -1011,6 +1075,7 @@ static void render_ui(const si4732_status_t *st)
             }
         }
     }
+    }   /* else: FIELD_RDS */
 
     oled_refresh();
 }
@@ -1032,6 +1097,8 @@ typedef struct {
     int16_t bfo;
     uint8_t bw;
     bool patch_ok;
+    uint32_t rds_gen;
+    bool rds_ps;
 } ui_view_t;
 
 static ui_view_t s_last_view;
@@ -1053,6 +1120,8 @@ static ui_view_t make_view(const si4732_status_t *st)
         .bfo = st->bfo_hz,
         .bw = (uint8_t)si4732_ssb_get_bandwidth(),
         .patch_ok = (si4732_get_patch_id() != 0),
+        .rds_gen = rds_get_generation(),
+        .rds_ps = rds_has_ps(),
     };
     return v;
 }
@@ -1063,7 +1132,8 @@ static bool view_changed(const ui_view_t *a, const ui_view_t *b)
         a->step_idx != b->step_idx || a->freq_khz != b->freq_khz ||
         a->volume != b->volume || a->muted != b->muted ||
         a->editing != b->editing || a->bfo != b->bfo ||
-        a->bw != b->bw || a->patch_ok != b->patch_ok) {
+        a->bw != b->bw || a->patch_ok != b->patch_ok ||
+        a->rds_gen != b->rds_gen || a->rds_ps != b->rds_ps) {
         return true;
     }
 
@@ -1089,6 +1159,8 @@ static void ui_task(void *arg)
     (void)arg;
 
     TickType_t last_oled_try = 0;
+    uint32_t last_rds_gen = 0;
+    TickType_t last_rds_scroll = 0;
 
     while (1) {
         if (s_game_mode) {
@@ -1130,6 +1202,21 @@ static void ui_task(void *arg)
 
         si4732_status_t st;
         (void)status_snapshot(&st);
+
+        /* RDS 内容变化时重置 RT 滚动；RDS 页每 500ms 滚动一次 */
+        const uint32_t rds_gen = rds_get_generation();
+        if (rds_gen != last_rds_gen) {
+            last_rds_gen = rds_gen;
+            s_rt_scroll = 0;
+        }
+        if (s_field == FIELD_RDS) {
+            const TickType_t now_r = xTaskGetTickCount();
+            if ((now_r - last_rds_scroll) >= pdMS_TO_TICKS(500)) {
+                last_rds_scroll = now_r;
+                s_rt_scroll++;
+                s_have_view = false;
+            }
+        }
 
         const ui_view_t view = make_view(&st);
         if (!s_have_view || view_changed(&s_last_view, &view)) {

@@ -24,6 +24,7 @@ static const char *TAG = "SI4732";
 #define CMD_FM_SEEK_START       0x21
 #define CMD_FM_TUNE_STATUS      0x22
 #define CMD_FM_RSQ_STATUS       0x23
+#define CMD_FM_RDS_STATUS       0x24
 
 #define CMD_AM_TUNE_FREQ        0x40
 #define CMD_AM_SEEK_START       0x41
@@ -40,6 +41,8 @@ static const char *TAG = "SI4732";
 #define PROP_FM_SEEK_BAND_TOP    0x1401
 #define PROP_FM_SEEK_FREQ_SPACING 0x1402
 #define PROP_FM_SEEK_RSSI_THRESHOLD 0x1404
+#define PROP_FM_RDS_INT_SOURCE   0x1500
+#define PROP_FM_RDS_CONFIG       0x1502
 #define PROP_AM_SEEK_BAND_BOTTOM 0x3400
 #define PROP_AM_SEEK_BAND_TOP    0x3401
 #define PROP_AM_SEEK_FREQ_SPACING 0x3402
@@ -321,6 +324,8 @@ static esp_err_t si4732_apply_band_config(si4732_band_t band)
         ESP_RETURN_ON_ERROR(si4732_set_property(PROP_FM_SEEK_RSSI_THRESHOLD,
                                                 SI4732_FM_SEEK_RSSI_TH),
                             TAG, "设置 FM 搜台 RSSI 门限失败");
+        /* 启用 RDS：BLETHA/B/C/D = 2,2,2,2，RDSEN=1 */
+        ESP_RETURN_ON_ERROR(si4732_rds_enable(true), TAG, "启用 RDS 失败");
     } else {
         ESP_RETURN_ON_ERROR(si4732_set_property(PROP_AM_SEEK_BAND_BOTTOM,
                                                 (uint16_t)min_khz),
@@ -1226,6 +1231,53 @@ esp_err_t si4732_get_status(si4732_status_t *out)
     out->ssb_usb = s_ssb_usb;
     out->bfo_hz = s_bfo_hz;
     return ESP_OK;
+}
+
+/* ============================ RDS（FM） ============================ */
+
+esp_err_t si4732_rds_enable(bool enable)
+{
+    if (!enable) {
+        return si4732_set_property(PROP_FM_RDS_CONFIG, 0);
+    }
+
+    /* BLETHA/B/C/D = 2,2,2,2；RDSEN = 1 */
+    const uint16_t cfg = (uint16_t)((2u << 14) | (2u << 12) |
+                                    (2u << 10) | (2u << 8) | 0x0001u);
+
+    ESP_RETURN_ON_ERROR(si4732_set_property(PROP_FM_RDS_INT_SOURCE, 0),
+                        TAG, "设置 RDS 中断源失败");
+    return si4732_set_property(PROP_FM_RDS_CONFIG, cfg);
+}
+
+esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used)
+{
+    ESP_RETURN_ON_FALSE(block != NULL, ESP_ERR_INVALID_ARG, TAG, "block 不能为空");
+    ESP_RETURN_ON_FALSE(si4732_band_is_fm(s_band), ESP_ERR_INVALID_STATE,
+                        TAG, "RDS 只能在 FM 模式读取");
+
+    const uint8_t cmd[2] = { CMD_FM_RDS_STATUS, 0x00 };
+    uint8_t resp[13] = {0};
+
+    ESP_RETURN_ON_ERROR(si4732_exec(cmd, sizeof(cmd), resp, sizeof(resp)),
+                        TAG, "读取 RDS 失败");
+    if (resp[0] & STATUS_ERR) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    block[0] = (uint16_t)(((uint16_t)resp[4] << 8) | resp[5]);   /* PI */
+    block[1] = (uint16_t)(((uint16_t)resp[6] << 8) | resp[7]);   /* B */
+    block[2] = (uint16_t)(((uint16_t)resp[8] << 8) | resp[9]);   /* C */
+    block[3] = (uint16_t)(((uint16_t)resp[10] << 8) | resp[11]); /* D */
+
+    if (ble != NULL) {
+        *ble = resp[12];
+    }
+    if (fifo_used != NULL) {
+        *fifo_used = resp[3];
+    }
+
+    return (resp[3] == 0) ? ESP_ERR_NOT_FOUND : ESP_OK;
 }
 
 /* ============================ 初始化 ============================ */

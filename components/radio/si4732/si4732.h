@@ -273,6 +273,23 @@ void si4732_band_info(si4732_band_t band,
                       uint32_t *step_khz,
                       uint32_t *default_khz);
 
+/**
+ * @brief 启用/关闭 FM RDS 处理（仅 FM 模式有效）
+ *
+ * 启用时写入 FM_RDS_CONFIG：BLETHA/B/C/D = 2,2,2,2，RDSEN=1。
+ */
+esp_err_t si4732_rds_enable(bool enable);
+
+/**
+ * @brief 读取一组 RDS 数据（FM_RDS_STATUS）
+ *
+ * @param block    输出 4 个 16 位块：A(PI)、B、C、D
+ * @param ble      输出块错误信息（各 2 位，3=不可纠正）
+ * @param fifo_used 输出 FIFO 中剩余组数
+ * @return ESP_OK 读到一组；ESP_ERR_NOT_FOUND FIFO 为空；其他为错误
+ */
+esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used);
+
 #ifdef __cplusplus
 }
 #endif
