@@ -119,11 +119,11 @@ static void encoder_scan_task(void *arg)
             encoder_push_event(ENCODER_EVENT_SW_LONG);
         }
 
-        /* 按住满 10 秒：进入游戏菜单 */
+        /* 按住满 5 秒：进入游戏菜单 */
         if (sw_stable && !sw_hold_sent &&
             (now - sw_press_tick) >= pdMS_TO_TICKS(ENCODER_HOLD_MENU_MS)) {
             sw_hold_sent = true;
-            encoder_push_event(ENCODER_EVENT_SW_HOLD10);
+            encoder_push_event(ENCODER_EVENT_SW_HOLD5);
         }
 
         /* 双击窗口结束仍没有第二次按击 → 上报单击 */

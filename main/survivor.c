@@ -994,7 +994,7 @@ bool survivor_run(void)
         const int32_t delta = cnt - last;
         last = cnt;
 
-        if (ev & ENCODER_EVENT_SW_HOLD10) {
+        if (ev & ENCODER_EVENT_SW_HOLD5) {
             return true;
         }
         if (ev & ENCODER_EVENT_SW_LONG) {

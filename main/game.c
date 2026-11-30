@@ -228,7 +228,7 @@ static game_result_t snake_run(void)
         const int32_t delta = cnt - last;
         last = cnt;
 
-        if (ev & ENCODER_EVENT_SW_HOLD10) {
+        if (ev & ENCODER_EVENT_SW_HOLD5) {
             return GAME_EXIT;
         }
         if (ev & ENCODER_EVENT_SW_LONG) {
@@ -536,7 +536,7 @@ static game_result_t tetris_run(void)
         const int32_t delta = cnt - last;
         last = cnt;
 
-        if (ev & ENCODER_EVENT_SW_HOLD10) {
+        if (ev & ENCODER_EVENT_SW_HOLD5) {
             return GAME_EXIT;
         }
         if (ev & ENCODER_EVENT_SW_LONG) {
@@ -597,7 +597,7 @@ static void menu_render(u8g2_t *u, int sel)
     }
 
     u8g2_SetFont(u, u8g2_font_4x6_tf);
-    u8g2_DrawStr(u, 0, 63, "ROTATE  SHORT:OK  10s:EXIT");
+    u8g2_DrawStr(u, 0, 63, "ROTATE  SHORT:OK  5s:EXIT");
     oled_refresh();
 }
 
@@ -613,7 +613,7 @@ static int menu_run(void)
         const int32_t delta = cnt - last;
         last = cnt;
 
-        if (ev & ENCODER_EVENT_SW_HOLD10) {
+        if (ev & ENCODER_EVENT_SW_HOLD5) {
             return -1;
         }
         if (ev & ENCODER_EVENT_SW_LONG) {

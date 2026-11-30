@@ -644,7 +644,7 @@ static void ui_force_redraw(void);
 /* 进入游戏菜单：接管编码器与 OLED，收音机静音但保持频率/音量 */
 static void enter_game_mode(void)
 {
-    ESP_LOGI(TAG, "按住 10 秒：进入游戏菜单（收音机静音）");
+    ESP_LOGI(TAG, "按住 5 秒：进入游戏菜单（收音机静音）");
     note_activity();
     if (s_oled_sleep) {
         s_oled_sleep = false;
@@ -687,7 +687,7 @@ static void radio_task(void *arg)
         if (ev != 0) {
             note_activity();
         }
-        if (ev & ENCODER_EVENT_SW_HOLD10) {
+        if (ev & ENCODER_EVENT_SW_HOLD5) {
             enter_game_mode();
             continue;
         }
@@ -769,8 +769,8 @@ static void radio_task(void *arg)
             note_activity();
         }
 
-        /* 按住 10 秒：进入游戏菜单（无线电保持出声，暂停调谐/UI） */
-        if (events & ENCODER_EVENT_SW_HOLD10) {
+        /* 按住 5 秒：进入游戏菜单（无线电保持出声，暂停调谐/UI） */
+        if (events & ENCODER_EVENT_SW_HOLD5) {
             enter_game_mode();
             last_count = encoder_get_count();
             continue;

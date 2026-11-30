@@ -27,7 +27,7 @@ extern "C" {
 #define ENCODER_LONG_PRESS_MS   1000
 
 /* 超长按（进入游戏菜单）阈值（毫秒） */
-#define ENCODER_HOLD_MENU_MS    10000
+#define ENCODER_HOLD_MENU_MS    5000
 
 /* 双击判定窗口（毫秒） */
 #define ENCODER_DOUBLE_CLICK_MS 350
@@ -41,7 +41,7 @@ extern "C" {
 #define ENCODER_EVENT_SW_SHORT  (1u << 2)   /* 按键短按（双击时不会产生） */
 #define ENCODER_EVENT_SW_LONG   (1u << 3)   /* 按键长按 */
 #define ENCODER_EVENT_SW_DOUBLE (1u << 4)   /* 快速双击 */
-#define ENCODER_EVENT_SW_HOLD10 (1u << 5)   /* 按住满 10 秒 */
+#define ENCODER_EVENT_SW_HOLD5 (1u << 5)   /* 按住满 5 秒 */
 
 /**
  * @brief 初始化编码器引脚并启动扫描任务
