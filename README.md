@@ -246,7 +246,7 @@ idf.py -p COM21 flash monitor # Ctrl+] 退出
 
 ### RDS（FM）
 
-- FM 调谐后自动启用 RDS（`FM_RDS_CONFIG`：BLETHA/B/C/D = 2,2,2,2，RDSEN=1）；
+- FM 调谐后自动启用 RDS（`FM_RDS_CONFIG`：BLETHA/B/C/D = 3,3,3,3，RDSEN=1，先尽量接收）；
 - 旋转到 **RDS** 字段，下区显示：
   - `PI 40A7  PTY 10`
   - `PS <8 字符电台名>`
@@ -254,6 +254,10 @@ idf.py -p COM21 flash monitor # Ctrl+] 退出
 - FM 状态下，状态行优先显示 **PS**：`FM <PS> R49 S0`；
 - AM/SW/LW 下 RDS 页显示 `RDS: FM ONLY`；
 - 每 **100 ms** 读一次 RDS FIFO，每次最多 5 组，避免长时间占用 I2C；
+- 没有数据时 RDS 页显示诊断：
+  - `SYNC 0` → 芯片还没同步到 RDS（电台没发 RDS，或信号太弱）；
+  - `SYNC 1  FIFO 0` → 已同步，等待组数据；
+  - `SYNC 1  FIFO >0` 但 PI 仍为 0 → 解析/读取异常；
 - RDS 组解析依据 `docs/manual-notes.md`（来自 AN332 第 27–28/52–53 页与 PU2CLR 实现）。
 
 频率显示格式：

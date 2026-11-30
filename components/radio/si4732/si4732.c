@@ -1241,16 +1241,17 @@ esp_err_t si4732_rds_enable(bool enable)
         return si4732_set_property(PROP_FM_RDS_CONFIG, 0);
     }
 
-    /* BLETHA/B/C/D = 2,2,2,2；RDSEN = 1 */
-    const uint16_t cfg = (uint16_t)((2u << 14) | (2u << 12) |
-                                    (2u << 10) | (2u << 8) | 0x0001u);
+    /* BLETHA/B/C/D = 3,3,3,3：先尽量接收，确认有 RDS 后再收紧 */
+    const uint16_t cfg = (uint16_t)((3u << 14) | (3u << 12) |
+                                    (3u << 10) | (3u << 8) | 0x0001u);
 
     ESP_RETURN_ON_ERROR(si4732_set_property(PROP_FM_RDS_INT_SOURCE, 0),
                         TAG, "设置 RDS 中断源失败");
     return si4732_set_property(PROP_FM_RDS_CONFIG, cfg);
 }
 
-esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used)
+esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used,
+                          uint8_t *flags)
 {
     ESP_RETURN_ON_FALSE(block != NULL, ESP_ERR_INVALID_ARG, TAG, "block 不能为空");
     ESP_RETURN_ON_FALSE(si4732_band_is_fm(s_band), ESP_ERR_INVALID_STATE,
@@ -1275,6 +1276,9 @@ esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used)
     }
     if (fifo_used != NULL) {
         *fifo_used = resp[3];
+    }
+    if (flags != NULL) {
+        *flags = resp[2];   /* bit0=RDSSYNC, bit1=RDSRECV, bit2=GRPLOST */
     }
 
     return (resp[3] == 0) ? ESP_ERR_NOT_FOUND : ESP_OK;

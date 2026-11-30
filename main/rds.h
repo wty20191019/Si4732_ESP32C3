@@ -14,6 +14,8 @@ void rds_reset(void);
 void rds_poll(void);
 
 bool rds_has_ps(void);
+bool rds_is_synced(void);
+uint8_t rds_get_fifo(void);
 const char *rds_get_ps(void);
 const char *rds_get_rt(void);
 uint16_t rds_get_pi(void);

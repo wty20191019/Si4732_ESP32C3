@@ -12,6 +12,8 @@ static uint16_t s_pi;
 static uint8_t s_pty;
 static uint8_t s_ps_mask;
 static uint8_t s_text_ab = 0xFF;
+static uint8_t s_sync = 0;
+static uint8_t s_fifo = 0;
 static uint32_t s_gen = 1;
 
 static char rds_char(uint16_t c)
@@ -121,8 +123,12 @@ void rds_poll(void)
         uint16_t b[4] = {0};
         uint8_t ble = 0;
         uint8_t fifo = 0;
+        uint8_t flags = 0;
 
-        const esp_err_t err = si4732_rds_read(b, &ble, &fifo);
+        const esp_err_t err = si4732_rds_read(b, &ble, &fifo, &flags);
+        s_fifo = fifo;
+        s_sync = (uint8_t)(flags & 0x01);
+
         if (err != ESP_OK) {
             break;
         }
@@ -133,6 +139,16 @@ void rds_poll(void)
 bool rds_has_ps(void)
 {
     return (s_ps_mask == 0x0F) && (s_pi != 0);
+}
+
+bool rds_is_synced(void)
+{
+    return s_sync != 0;
+}
+
+uint8_t rds_get_fifo(void)
+{
+    return s_fifo;
 }
 
 const char *rds_get_ps(void)

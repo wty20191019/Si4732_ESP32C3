@@ -286,9 +286,11 @@ esp_err_t si4732_rds_enable(bool enable);
  * @param block    输出 4 个 16 位块：A(PI)、B、C、D
  * @param ble      输出块错误信息（各 2 位，3=不可纠正）
  * @param fifo_used 输出 FIFO 中剩余组数
+ * @param flags    输出 RESP2：bit0 = RDSSYNC，bit1 = RDSRECV，bit2 = GRPLOST
  * @return ESP_OK 读到一组；ESP_ERR_NOT_FOUND FIFO 为空；其他为错误
  */
-esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used);
+esp_err_t si4732_rds_read(uint16_t block[4], uint8_t *ble, uint8_t *fifo_used,
+                          uint8_t *flags);
 
 #ifdef __cplusplus
 }

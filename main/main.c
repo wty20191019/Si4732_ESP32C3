@@ -905,6 +905,14 @@ static void render_rds_page(u8g2_t *u)
              (unsigned)rds_get_pi(), (unsigned)rds_get_pty());
     u8g2_DrawStr(u, 0, 42, line);
 
+    if (rds_get_pi() == 0) {
+        snprintf(line, sizeof(line), "SYNC %d  FIFO %u",
+                 rds_is_synced() ? 1 : 0, (unsigned)rds_get_fifo());
+        u8g2_DrawStr(u, 0, 50, line);
+        u8g2_DrawStr(u, 0, 58, rds_is_synced() ? "WAIT RDS GROUPS" : "NO RDS SIGNAL");
+        return;
+    }
+
     snprintf(line, sizeof(line), "PS %s", rds_get_ps());
     u8g2_DrawStr(u, 0, 50, line);
 
