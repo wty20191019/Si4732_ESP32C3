@@ -30,7 +30,6 @@ static const char *TAG = "app";
 
 /* ============================ 可调参数 ============================ */
 #define UI_TASK_PERIOD_MS       20      /* UI 任务轮询周期 */
-#define UI_REDRAW_MS            1000    /* 无变化时每秒兜底重绘（有变化立即重绘） */
 #define RADIO_POLL_MS           1000    /* 状态轮询周期：RSSI/SNR 每秒刷新 */
 #define SETTINGS_SAVE_DELAY_MS  2000
 #define LED_BLINK_PERIOD_MS     5000   // 每 5 秒闪一次
@@ -639,6 +638,9 @@ static void radio_save_settings(void)
 
 /* ============================ 收音机任务 ============================ */
 
+/* 强制下一次 UI 轮询重新渲染整屏（关屏唤醒、游戏退出、OLED 初始化后） */
+static void ui_force_redraw(void);
+
 /* 进入游戏菜单：接管编码器与 OLED，收音机静音但保持频率/音量 */
 static void enter_game_mode(void)
 {
@@ -669,6 +671,7 @@ static void enter_game_mode(void)
         status_refresh();
     }
     note_activity();
+    ui_force_redraw();
     ESP_LOGI(TAG, "退出游戏，恢复收音机");
 }
 
@@ -1012,12 +1015,80 @@ static void render_ui(const si4732_status_t *st)
     oled_refresh();
 }
 
+/* ============================ UI 变化检测 ============================ */
+
+/* 只把渲染真正用到的字段放进快照，避免 R/S 每秒抖动都整屏刷新 */
+typedef struct {
+    uint8_t band;
+    uint8_t ssb;        /* 0=OFF 1=LSB 2=USB */
+    uint8_t field;
+    uint8_t step_idx;
+    uint32_t freq_khz;
+    uint8_t volume;
+    uint8_t rssi;
+    uint8_t snr;
+    bool muted;
+    bool editing;
+    int16_t bfo;
+    uint8_t bw;
+    bool patch_ok;
+} ui_view_t;
+
+static ui_view_t s_last_view;
+static bool s_have_view = false;
+
+static ui_view_t make_view(const si4732_status_t *st)
+{
+    const ui_view_t v = {
+        .band = (uint8_t)st->band,
+        .ssb = st->ssb_active ? (uint8_t)(st->ssb_usb ? 2 : 1) : 0,
+        .field = (uint8_t)s_field,
+        .step_idx = s_step_idx,
+        .freq_khz = st->freq_khz,
+        .volume = st->volume,
+        .rssi = st->rssi,
+        .snr = st->snr,
+        .muted = s_muted,
+        .editing = s_editing,
+        .bfo = st->bfo_hz,
+        .bw = (uint8_t)si4732_ssb_get_bandwidth(),
+        .patch_ok = (si4732_get_patch_id() != 0),
+    };
+    return v;
+}
+
+static bool view_changed(const ui_view_t *a, const ui_view_t *b)
+{
+    if (a->band != b->band || a->ssb != b->ssb || a->field != b->field ||
+        a->step_idx != b->step_idx || a->freq_khz != b->freq_khz ||
+        a->volume != b->volume || a->muted != b->muted ||
+        a->editing != b->editing || a->bfo != b->bfo ||
+        a->bw != b->bw || a->patch_ok != b->patch_ok) {
+        return true;
+    }
+
+    /* RSSI/SNR 抖动 1 不刷新，变化 >= 2 才重绘 */
+    int dr = (int)a->rssi - (int)b->rssi;
+    int ds = (int)a->snr - (int)b->snr;
+    if (dr < 0) {
+        dr = -dr;
+    }
+    if (ds < 0) {
+        ds = -ds;
+    }
+    return (dr >= 2 || ds >= 2);
+}
+
+static void ui_force_redraw(void)
+{
+    s_have_view = false;
+}
+
 static void ui_task(void *arg)
 {
     (void)arg;
 
     TickType_t last_oled_try = 0;
-    TickType_t last_render = 0;
 
     while (1) {
         if (s_game_mode) {
@@ -1040,7 +1111,7 @@ static void ui_task(void *arg)
         if (s_oled_sleep) {
             s_oled_sleep = false;
             (void)oled_power_save(false);
-            s_status_dirty = true;
+            ui_force_redraw();
         }
 
         if (oled_get_u8g2() == NULL) {
@@ -1049,6 +1120,8 @@ static void ui_task(void *arg)
                 last_oled_try = now;
                 if (oled_init(OLED_I2C_ADDR_DEFAULT) != ESP_OK) {
                     ESP_LOGW(TAG, "OLED 初始化失败，%dms 后重试", OLED_RETRY_MS);
+                } else {
+                    ui_force_redraw();
                 }
             }
             vTaskDelay(pdMS_TO_TICKS(UI_TASK_PERIOD_MS));
@@ -1056,11 +1129,12 @@ static void ui_task(void *arg)
         }
 
         si4732_status_t st;
-        const bool dirty = status_snapshot(&st);
-        const TickType_t now = xTaskGetTickCount();
+        (void)status_snapshot(&st);
 
-        if (dirty || (now - last_render) >= pdMS_TO_TICKS(UI_REDRAW_MS)) {
-            last_render = now;
+        const ui_view_t view = make_view(&st);
+        if (!s_have_view || view_changed(&s_last_view, &view)) {
+            s_last_view = view;
+            s_have_view = true;
             render_ui(&st);
         }
 
