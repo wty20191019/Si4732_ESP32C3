@@ -26,8 +26,9 @@ static const char *TAG = "CW";
 #define CW_PATTERN_MAX   8      /* 最长摩斯码（数字 5，标点最多 6） */
 #define CW_TEXT_MAX      32
 #define CW_SEG_MAX       16
-#define CW_DEBOUNCE_US   10000  /* 手键消抖 10ms */
-#define CW_FRAME_US      30000  /* OLED 约 33 FPS */
+#define CW_DEBOUNCE_SAMPLES 10    /* 2ms × 10 = 20ms 稳定判定 */
+#define CW_SCAN_PERIOD_MS   2
+#define CW_FRAME_US         30000 /* OLED 约 33 FPS */
 
 #define CW_WF_TOP        28
 #define CW_WF_H          12
@@ -72,13 +73,15 @@ static const morse_entry_t k_morse[] = {
 /* ============================ 状态 ============================ */
 
 static QueueHandle_t s_key_queue;
-static volatile int64_t s_isr_last_us;
+static TaskHandle_t s_scan_task;
 
-static int s_wpm = 12;
+static int s_wpm = 18;
 
 static bool s_key_down;
 static int64_t s_mark_start_us;
 static int64_t s_last_event_us;
+static uint32_t s_last_mark_ms;
+static uint32_t s_last_gap_ms;
 
 static char s_pattern[CW_PATTERN_MAX + 1];
 static int s_pattern_len;
@@ -92,29 +95,47 @@ static bool s_exit_requested;
 static cw_seg_t s_segs[CW_SEG_MAX];
 static int s_seg_count;
 
-/* ============================ 手键中断扫描 ============================ */
+/* ============================ 手键扫描 ============================ */
 
-static void IRAM_ATTR cw_key_isr(void *arg)
+/* 独立 2ms 采样任务：
+ * 双边沿中断在触点抖动时会读到跳变中的电平，容易把一次按下记成
+ * 多次按下/松开；这里改成“连续 10 次采样一致才确认”，用稳定后的
+ * 电平产生一次状态变化，时间戳仍在变化确认的那一刻取得。
+ * 该任务只在 CW 模式运行，不影响主页编码器驱动。 */
+static void cw_scan_task(void *arg)
 {
     (void)arg;
 
-    const int64_t now = esp_timer_get_time();
-    if (now - s_isr_last_us < CW_DEBOUNCE_US) {
-        return;
-    }
-    s_isr_last_us = now;
+    bool stable = (gpio_get_level(BOARD_ENC_SW_GPIO) == 0);
+    bool candidate = stable;
+    int same_count = 0;
 
-    const cw_edge_t edge = {
-        .pressed = (gpio_get_level(BOARD_ENC_SW_GPIO) == 0),
-        .us = now,
-    };
+    TickType_t last_wake = xTaskGetTickCount();
 
-    BaseType_t high_task_woken = pdFALSE;
-    if (s_key_queue != NULL) {
-        (void)xQueueSendFromISR(s_key_queue, &edge, &high_task_woken);
-    }
-    if (high_task_woken == pdTRUE) {
-        portYIELD_FROM_ISR();
+    while (1) {
+        const bool raw = (gpio_get_level(BOARD_ENC_SW_GPIO) == 0);
+
+        if (raw != candidate) {
+            candidate = raw;
+            same_count = 0;
+        } else if (candidate != stable) {
+            if (++same_count >= CW_DEBOUNCE_SAMPLES) {
+                stable = candidate;
+                same_count = 0;
+
+                const cw_edge_t edge = {
+                    .pressed = stable,
+                    .us = esp_timer_get_time(),
+                };
+                if (s_key_queue != NULL) {
+                    (void)xQueueSend(s_key_queue, &edge, 0);
+                }
+            }
+        } else {
+            same_count = 0;
+        }
+
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CW_SCAN_PERIOD_MS));
     }
 }
 
@@ -125,24 +146,22 @@ static esp_err_t cw_key_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    esp_err_t err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        return err;
+    const BaseType_t ret = xTaskCreate(cw_scan_task, "cw_key", 2048, NULL, 6,
+                                       &s_scan_task);
+    if (ret != pdPASS) {
+        vQueueDelete(s_key_queue);
+        s_key_queue = NULL;
+        return ESP_ERR_NO_MEM;
     }
-
-    err = gpio_set_intr_type(BOARD_ENC_SW_GPIO, GPIO_INTR_ANYEDGE);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    s_isr_last_us = esp_timer_get_time();
-    return gpio_isr_handler_add(BOARD_ENC_SW_GPIO, cw_key_isr, NULL);
+    return ESP_OK;
 }
 
 static void cw_key_deinit(void)
 {
-    (void)gpio_isr_handler_remove(BOARD_ENC_SW_GPIO);
-    (void)gpio_set_intr_type(BOARD_ENC_SW_GPIO, GPIO_INTR_DISABLE);
+    if (s_scan_task != NULL) {
+        vTaskDelete(s_scan_task);
+        s_scan_task = NULL;
+    }
 
     if (s_key_queue != NULL) {
         vQueueDelete(s_key_queue);
@@ -183,6 +202,10 @@ static void cw_finish_letter(void)
     const char c = morse_decode(s_pattern);
     s_last_char = c;
     cw_text_push(c);
+
+    ESP_LOGI(TAG, "解出 %c：%s（mark %lums gap %lums unit %dms）",
+             c, s_pattern, (unsigned long)s_last_mark_ms,
+             (unsigned long)s_last_gap_ms, 1200 / s_wpm);
 
     /* 退出：拼出 E S C（. ... -.-.），忽略单词空格 */
     char last[3];
@@ -235,12 +258,14 @@ static void cw_on_transition(bool pressed, uint32_t duration_ms, int64_t event_u
     cw_push_seg(old_pressed, duration_ms);
 
     if (old_pressed) {
+        s_last_mark_ms = duration_ms;
         const char sym = (duration_ms < unit * 2) ? '.' : '-';
         if (s_pattern_len < CW_PATTERN_MAX) {
             s_pattern[s_pattern_len++] = sym;
             s_pattern[s_pattern_len] = '\0';
         }
     } else {
+        s_last_gap_ms = duration_ms;
         if (duration_ms >= unit * 7) {
             cw_finish_letter();
             cw_add_space();
@@ -374,8 +399,10 @@ static void cw_render(void)
     u8g2_SetFont(u, u8g2_font_4x6_tf);
     draw_right(u, 55, s_key_down ? "KEY" : "IDLE");
 
-    /* 底部提示 */
-    u8g2_DrawStr(u, 0, 63, "KEY ESC TO EXIT");
+    /* 底部：最近一次按下/间隔 + 退出提示 */
+    snprintf(line, sizeof(line), "M%lu G%lu ESC:EXIT",
+             (unsigned long)s_last_mark_ms, (unsigned long)s_last_gap_ms);
+    u8g2_DrawStr(u, 0, 63, line);
     oled_refresh();
 }
 
@@ -390,6 +417,8 @@ bool cw_run(void)
     s_text[0] = '\0';
     s_last_char = '\0';
     s_last_space = false;
+    s_last_mark_ms = 0;
+    s_last_gap_ms = 0;
     s_exit_requested = false;
     s_seg_count = 0;
 
