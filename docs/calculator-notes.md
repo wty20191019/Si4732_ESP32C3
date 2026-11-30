@@ -15,9 +15,10 @@
   - 第二按键切换 `NUMBER / SYMBOL / MENU / TRIG / FUNC / CONST` 模式；
   - 表达式用 `tinyexpr.h` 求值，保留最近 3 次结果。
 
-**本机适配**：本机只有编码器按键，没有第二个 ADC 按键，因此把
-`MODE` 做成轮盘里的一个令牌；按 `MODE` 循环
-`NUM → OPS → FUNC → MEM`。长按 1 秒返回菜单，按住 5 秒退回收音机。
+**本机适配**：本机只有编码器按键，没有第二个 ADC 按键。最初实现为
+“三格轮盘 + MODE 令牌”，后来按需求改为**单个可滚动键盘**：
+5 列 × 12 行、共 60 键，屏幕一次显示 3 行，选中项到边缘时窗口自动滚动。
+长按 1 秒返回菜单，按住 5 秒退回收音机。
 
 ### 1.2 TinyExpr
 
@@ -39,7 +40,7 @@
 
 ## 2. 本工程实现
 
-- `main/calc.c` / `main/calc.h`：计算器状态机、轮盘 UI、表达式编辑；
+- `main/calc.c` / `main/calc.h`：计算器状态机、可滚动键盘 UI、表达式编辑；
 - `main/tinyexpr.c` / `main/tinyexpr.h`：第三方求值库；
 - `main/game.c`：菜单新增 `Calculator`，`calc_run()` 运行期间独占编码器/OLED；
 - 表达式缓冲区 96 字节，结果 32 字节；
@@ -54,9 +55,9 @@
 
 - 四则、幂、括号、取模；
 - `sin cos tan` / 反三角 / 双曲 / 反双曲；
-- `log`（底 10）、`ln`、`sqrt`、`cbrt`、`abs`、`exp`；
+- `log`（底 10）、`ln`、`sqrt`、`cbrt`、`abs`、`exp`、`floor/ceil/round`；
 - `x²`、`x³`、`x⁻¹`、`n!`、`nPr`、`nCr`；
-- `π`、`e`；
+- `π`、`e`、工程计数法 `E`、`10^x`；
 - DEG / RAD；
 - `Ans`、内存 `M`；
 - 科学计数法显示、`ERR @位置`。

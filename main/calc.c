@@ -14,120 +14,56 @@
 #include "oled_display.h"
 #include "tinyexpr.h"
 
-/* ============================ 状态 ============================ */
+/* ============================ 键盘布局 ============================ */
 
-#define CALC_EXPR_MAX   96
-#define CALC_RESULT_MAX 32
-#define CALC_PI         3.14159265358979323846
+#define CALC_EXPR_MAX    96
+#define CALC_RESULT_MAX  32
+#define CALC_PI          3.14159265358979323846
 
-typedef enum {
-    CALC_NUM = 0,
-    CALC_OPS,
-    CALC_FUNC,
-    CALC_MEM,
-    CALC_MODE_COUNT,
-} calc_mode_t;
+#define CALC_COLS        5
+#define CALC_VIS_ROWS    3
+#define CALC_CELL_H      12
+#define CALC_KB_TOP      23
+#define CALC_KB_W        128
 
 typedef enum {
     ACT_INSERT = 0,
-    ACT_MODE,
     ACT_EVAL,
     ACT_DEL,
     ACT_CLEAR,
     ACT_ANGLE,
     ACT_MPLUS,
     ACT_MMINUS,
-    ACT_MR,
     ACT_MC,
 } calc_action_t;
 
 typedef struct {
-    const char *label;      /* 轮盘上显示的文字 */
-    const char *insert;     /* 插入表达式的文本；动作令牌为 NULL */
+    const char *label;      /* 键帽文字 */
+    const char *insert;     /* 插入表达式的文本；动作键为 NULL */
     uint8_t action;         /* calc_action_t */
-} calc_token_t;
+} calc_key_t;
 
-/* ---------- NUM：数字 / 小数点 / 指数 / Ans / 负号 ---------- */
-static const calc_token_t k_num_tokens[] = {
-    { "0", "0", ACT_INSERT },
-    { "1", "1", ACT_INSERT },
-    { "2", "2", ACT_INSERT },
-    { "3", "3", ACT_INSERT },
-    { "4", "4", ACT_INSERT },
-    { "5", "5", ACT_INSERT },
-    { "6", "6", ACT_INSERT },
-    { "7", "7", ACT_INSERT },
-    { "8", "8", ACT_INSERT },
-    { "9", "9", ACT_INSERT },
-    { ".", ".", ACT_INSERT },
-    { "E", "E", ACT_INSERT },
-    { "Ans", "Ans", ACT_INSERT },
-    { "(-)", "-", ACT_INSERT },
-    { "MODE", NULL, ACT_MODE },
+/* 5 列 × 11 行，共 55 键；屏幕一次显示 3 行，选中项走到边缘时上下滚动。
+ * 顺序按“数字/四则 → 科学函数 → 内存”排，长标签控制在 4 个字符以内。 */
+static const calc_key_t k_keys[] = {
+    /* 0 */ { "7", "7", ACT_INSERT }, { "8", "8", ACT_INSERT }, { "9", "9", ACT_INSERT }, { "/", "/", ACT_INSERT }, { "C", NULL, ACT_CLEAR },
+    /* 1 */ { "4", "4", ACT_INSERT }, { "5", "5", ACT_INSERT }, { "6", "6", ACT_INSERT }, { "*", "*", ACT_INSERT }, { "DEL", NULL, ACT_DEL },
+    /* 2 */ { "1", "1", ACT_INSERT }, { "2", "2", ACT_INSERT }, { "3", "3", ACT_INSERT }, { "-", "-", ACT_INSERT }, { "(", "(", ACT_INSERT },
+    /* 3 */ { "0", "0", ACT_INSERT }, { ".", ".", ACT_INSERT }, { "=", NULL, ACT_EVAL }, { "+", "+", ACT_INSERT }, { ")", ")", ACT_INSERT },
+    /* 4 */ { "^", "^", ACT_INSERT }, { ",", ",", ACT_INSERT }, { "MOD", "%", ACT_INSERT }, { "SIN", "sin(", ACT_INSERT }, { "COS", "cos(", ACT_INSERT },
+    /* 5 */ { "TAN", "tan(", ACT_INSERT }, { "ASIN", "asin(", ACT_INSERT }, { "ACOS", "acos(", ACT_INSERT }, { "ATAN", "atan(", ACT_INSERT }, { "SINH", "sinh(", ACT_INSERT },
+    /* 6 */ { "COSH", "cosh(", ACT_INSERT }, { "TANH", "tanh(", ACT_INSERT }, { "ASNH", "asinh(", ACT_INSERT }, { "ACSH", "acosh(", ACT_INSERT }, { "ATNH", "atanh(", ACT_INSERT },
+    /* 7 */ { "LOG", "log(", ACT_INSERT }, { "LN", "ln(", ACT_INSERT }, { "SQRT", "sqrt(", ACT_INSERT }, { "CBRT", "cbrt(", ACT_INSERT }, { "ABS", "abs(", ACT_INSERT },
+    /* 8 */ { "EXP", "exp(", ACT_INSERT }, { "X^2", "^2", ACT_INSERT }, { "X^3", "^3", ACT_INSERT }, { "X^-1", "^-1", ACT_INSERT }, { "N!", "fac(", ACT_INSERT },
+    /* 9 */ { "NPR", "npr(", ACT_INSERT }, { "NCR", "ncr(", ACT_INSERT }, { "PI", "pi", ACT_INSERT }, { "E", "e", ACT_INSERT }, { "DEG", NULL, ACT_ANGLE },
+    /* 10 */ { "M+", NULL, ACT_MPLUS }, { "M-", NULL, ACT_MMINUS }, { "MR", "M", ACT_INSERT }, { "MC", NULL, ACT_MC }, { "ANS", "Ans", ACT_INSERT },
+    /* 11 */ { "EE", "E", ACT_INSERT }, { "10^", "10^", ACT_INSERT }, { "FLR", "floor(", ACT_INSERT }, { "CEIL", "ceil(", ACT_INSERT }, { "RND", "round(", ACT_INSERT },
 };
 
-/* ---------- OPS：四则 / 幂 / 括号 / 逗号 / 求值 / 编辑 ---------- */
-static const calc_token_t k_ops_tokens[] = {
-    { "+", "+", ACT_INSERT },
-    { "-", "-", ACT_INSERT },
-    { "*", "*", ACT_INSERT },
-    { "/", "/", ACT_INSERT },
-    { "^", "^", ACT_INSERT },
-    { "(", "(", ACT_INSERT },
-    { ")", ")", ACT_INSERT },
-    { ",", ",", ACT_INSERT },
-    { "mod", "%", ACT_INSERT },
-    { "=", NULL, ACT_EVAL },
-    { "DEL", NULL, ACT_DEL },
-    { "C", NULL, ACT_CLEAR },
-    { "MODE", NULL, ACT_MODE },
-};
+#define CALC_KEY_COUNT ((int)(sizeof(k_keys) / sizeof(k_keys[0])))
+#define CALC_TOTAL_ROWS ((CALC_KEY_COUNT + CALC_COLS - 1) / CALC_COLS)
 
-/* ---------- FUNC：科学函数 / 常量 / 角度制 ---------- */
-static const calc_token_t k_func_tokens[] = {
-    { "sin", "sin(", ACT_INSERT },
-    { "cos", "cos(", ACT_INSERT },
-    { "tan", "tan(", ACT_INSERT },
-    { "sin-1", "asin(", ACT_INSERT },
-    { "cos-1", "acos(", ACT_INSERT },
-    { "tan-1", "atan(", ACT_INSERT },
-    { "sinh", "sinh(", ACT_INSERT },
-    { "cosh", "cosh(", ACT_INSERT },
-    { "tanh", "tanh(", ACT_INSERT },
-    { "sinh-1", "asinh(", ACT_INSERT },
-    { "cosh-1", "acosh(", ACT_INSERT },
-    { "tanh-1", "atanh(", ACT_INSERT },
-    { "log", "log(", ACT_INSERT },
-    { "ln", "ln(", ACT_INSERT },
-    { "sqrt", "sqrt(", ACT_INSERT },
-    { "cbrt", "cbrt(", ACT_INSERT },
-    { "abs", "abs(", ACT_INSERT },
-    { "exp", "exp(", ACT_INSERT },
-    { "x^2", "^2", ACT_INSERT },
-    { "x^3", "^3", ACT_INSERT },
-    { "x^-1", "^-1", ACT_INSERT },
-    { "n!", "fac(", ACT_INSERT },
-    { "nPr", "npr(", ACT_INSERT },
-    { "nCr", "ncr(", ACT_INSERT },
-    { "pi", "pi", ACT_INSERT },
-    { "e", "e", ACT_INSERT },
-    { "DEG", NULL, ACT_ANGLE },
-    { "MODE", NULL, ACT_MODE },
-};
-
-/* ---------- MEM：内存 / 上一次答案 ---------- */
-static const calc_token_t k_mem_tokens[] = {
-    { "M+", NULL, ACT_MPLUS },
-    { "M-", NULL, ACT_MMINUS },
-    { "MR", "M", ACT_INSERT },
-    { "MC", NULL, ACT_MC },
-    { "Ans", "Ans", ACT_INSERT },
-    { "MODE", NULL, ACT_MODE },
-};
-
-static const char *const k_mode_name[CALC_MODE_COUNT] = {
-    "NUM", "OPS", "FUNC", "MEM",
-};
+/* ============================ 状态 ============================ */
 
 static char s_expr[CALC_EXPR_MAX];
 static char s_result[CALC_RESULT_MAX];
@@ -138,8 +74,8 @@ static double s_ans;        /* 上一次 = 的结果 */
 static double s_mem;        /* M 内存 */
 static bool s_deg = true;   /* true = 角度制，false = 弧度制 */
 
-static calc_mode_t s_mode = CALC_NUM;
-static int s_idx;
+static int s_sel;           /* 当前键索引 */
+static int s_top;           /* 键盘滚动窗口的第一行 */
 
 /* ============================ 角度 / 数学函数 ============================ */
 
@@ -166,6 +102,7 @@ static double f_asinh(double x) { return asinh(x); }
 static double f_acosh(double x) { return acosh(x); }
 static double f_atanh(double x) { return atanh(x); }
 static double f_cbrt(double x)  { return cbrt(x); }
+static double f_round(double x) { return round(x); }
 
 static const te_variable k_calc_vars[] = {
     { "sin", f_sin, TE_FUNCTION1 | TE_FLAG_PURE, 0 },
@@ -178,40 +115,12 @@ static const te_variable k_calc_vars[] = {
     { "acosh", f_acosh, TE_FUNCTION1 | TE_FLAG_PURE, 0 },
     { "atanh", f_atanh, TE_FUNCTION1 | TE_FLAG_PURE, 0 },
     { "cbrt", f_cbrt, TE_FUNCTION1 | TE_FLAG_PURE, 0 },
+    { "round", f_round, TE_FUNCTION1 | TE_FLAG_PURE, 0 },
     { "Ans", &s_ans, TE_VARIABLE, 0 },
     { "M", &s_mem, TE_VARIABLE, 0 },
 };
 
 #define CALC_VAR_COUNT ((int)(sizeof(k_calc_vars) / sizeof(k_calc_vars[0])))
-
-/* ============================ 令牌 / 模式 ============================ */
-
-static const calc_token_t *tokens_for(calc_mode_t mode, int *count)
-{
-    switch (mode) {
-    case CALC_OPS:
-        *count = (int)(sizeof(k_ops_tokens) / sizeof(k_ops_tokens[0]));
-        return k_ops_tokens;
-    case CALC_FUNC:
-        *count = (int)(sizeof(k_func_tokens) / sizeof(k_func_tokens[0]));
-        return k_func_tokens;
-    case CALC_MEM:
-        *count = (int)(sizeof(k_mem_tokens) / sizeof(k_mem_tokens[0]));
-        return k_mem_tokens;
-    case CALC_NUM:
-    default:
-        *count = (int)(sizeof(k_num_tokens) / sizeof(k_num_tokens[0]));
-        return k_num_tokens;
-    }
-}
-
-static const char *token_label(const calc_token_t *tok)
-{
-    if (tok->action == ACT_ANGLE) {
-        return s_deg ? "DEG" : "RAD";
-    }
-    return tok->label;
-}
 
 /* ============================ 表达式编辑 ============================ */
 
@@ -367,15 +276,11 @@ static void calc_memory(double sign)
     }
 }
 
-static void calc_activate(const calc_token_t *tok)
+static void calc_activate(const calc_key_t *key)
 {
-    switch (tok->action) {
+    switch (key->action) {
     case ACT_INSERT:
-        expr_insert(tok->insert);
-        break;
-    case ACT_MODE:
-        s_mode = (calc_mode_t)((s_mode + 1) % CALC_MODE_COUNT);
-        s_idx = 0;
+        expr_insert(key->insert);
         break;
     case ACT_EVAL:
         calc_eval();
@@ -400,9 +305,6 @@ static void calc_activate(const calc_token_t *tok)
     case ACT_MMINUS:
         calc_memory(-1.0);
         break;
-    case ACT_MR:
-        expr_insert("M");
-        break;
     case ACT_MC:
         s_mem = 0.0;
         break;
@@ -413,14 +315,12 @@ static void calc_activate(const calc_token_t *tok)
 
 /* ============================ 显示 ============================ */
 
-static void draw_centered(u8g2_t *u, uint8_t y, const char *text)
+static const char *key_label(const calc_key_t *key)
 {
-    const int w = (int)u8g2_GetStrWidth(u, text);
-    int x = (128 - w) / 2;
-    if (x < 0) {
-        x = 0;
+    if (key->action == ACT_ANGLE) {
+        return s_deg ? "DEG" : "RAD";
     }
-    u8g2_DrawStr(u, (u8g2_uint_t)x, y, text);
+    return key->label;
 }
 
 static void draw_right(u8g2_t *u, uint8_t y, const char *text)
@@ -445,9 +345,27 @@ static void calc_render(void)
         return;
     }
 
+    /* 选中项越界时修正 */
+    if (s_sel < 0 || s_sel >= CALC_KEY_COUNT) {
+        s_sel = 0;
+    }
+
+    const int sel_row = s_sel / CALC_COLS;
+    if (sel_row < s_top) {
+        s_top = sel_row;
+    } else if (sel_row >= s_top + CALC_VIS_ROWS) {
+        s_top = sel_row - CALC_VIS_ROWS + 1;
+    }
+    if (s_top > CALC_TOTAL_ROWS - CALC_VIS_ROWS) {
+        s_top = CALC_TOTAL_ROWS - CALC_VIS_ROWS;
+    }
+    if (s_top < 0) {
+        s_top = 0;
+    }
+
     u8g2_ClearBuffer(u);
 
-    /* 表达式：超长时显示末尾 */
+    /* 表达式 */
     u8g2_SetFont(u, u8g2_font_6x10_tf);
     draw_right(u, 10, (s_expr[0] != '\0') ? s_expr : "0");
 
@@ -459,35 +377,54 @@ static void calc_render(void)
         draw_right(u, 19, line);
     }
 
-    u8g2_DrawHLine(u, 0, 22, 128);
+    u8g2_DrawHLine(u, 0, 21, 128);
 
-    /* 三格轮盘 */
-    int count = 0;
-    const calc_token_t *tokens = tokens_for(s_mode, &count);
-    if (s_idx < 0 || s_idx >= count) {
-        s_idx = 0;
+    /* 5 列 × 3 行可视键盘 */
+    u8g2_SetFont(u, u8g2_font_6x10_tf);
+
+    for (int vr = 0; vr < CALC_VIS_ROWS; vr++) {
+        const int row = s_top + vr;
+        const uint8_t y_top = (uint8_t)(CALC_KB_TOP + vr * CALC_CELL_H);
+
+        for (int col = 0; col < CALC_COLS; col++) {
+            const int idx = row * CALC_COLS + col;
+            if (idx >= CALC_KEY_COUNT) {
+                break;
+            }
+
+            const int x0 = col * CALC_KB_W / CALC_COLS;
+            const int x1 = (col + 1) * CALC_KB_W / CALC_COLS;
+            const int w = x1 - x0;
+            const bool selected = (idx == s_sel);
+
+            if (selected) {
+                u8g2_DrawBox(u, (u8g2_uint_t)x0, y_top, (u8g2_uint_t)w, CALC_CELL_H);
+                u8g2_SetDrawColor(u, 0);
+            } else {
+                u8g2_DrawFrame(u, (u8g2_uint_t)x0, y_top, (u8g2_uint_t)w, CALC_CELL_H);
+                u8g2_SetDrawColor(u, 1);
+            }
+
+            const char *label = key_label(&k_keys[idx]);
+            const int tw = (int)u8g2_GetStrWidth(u, label);
+            int tx = x0 + (w - tw) / 2;
+            if (tx < 0) {
+                tx = 0;
+            }
+            u8g2_DrawStr(u, (u8g2_uint_t)tx, (uint8_t)(y_top + 9), label);
+
+            u8g2_SetDrawColor(u, 1);
+        }
     }
 
-    const int prev = (s_idx + count - 1) % count;
-    const int next = (s_idx + 1) % count;
-
-    u8g2_SetFont(u, u8g2_font_4x6_tf);
-    draw_centered(u, 31, token_label(&tokens[prev]));
-
-    u8g2_DrawBox(u, 0, 33, 128, 12);
-    u8g2_SetDrawColor(u, 0);
-    u8g2_SetFont(u, u8g2_font_6x10_tf);
-    draw_centered(u, 43, token_label(&tokens[s_idx]));
-    u8g2_SetDrawColor(u, 1);
-
-    u8g2_SetFont(u, u8g2_font_4x6_tf);
-    draw_centered(u, 53, token_label(&tokens[next]));
-
-    /* 状态行 */
+    /* 状态：滚动箭头 / 角度制 / 内存 */
     char status[32];
-    snprintf(status, sizeof(status), "%s %s%s   HOLD:BACK",
-             k_mode_name[s_mode], s_deg ? "DEG" : "RAD",
-             (s_mem != 0.0) ? " M" : "");
+    snprintf(status, sizeof(status), "%c %s%s %c  HOLD:BACK",
+             (s_top > 0) ? '^' : ' ',
+             s_deg ? "DEG" : "RAD",
+             (s_mem != 0.0) ? " M" : "",
+             (s_top + CALC_VIS_ROWS < CALC_TOTAL_ROWS) ? 'v' : ' ');
+    u8g2_SetFont(u, u8g2_font_4x6_tf);
     u8g2_DrawStr(u, 0, 63, status);
 
     oled_refresh();
@@ -516,21 +453,13 @@ bool calc_run(void)
         }
 
         if (delta != 0) {
-            int n = 0;
-            (void)tokens_for(s_mode, &n);
-            if (n > 0) {
-                const int32_t step = delta % n;
-                s_idx = (s_idx + (int)step + n) % n;
-                dirty = true;
-            }
+            const int32_t step = delta % CALC_KEY_COUNT;
+            s_sel = (s_sel + (int)step + CALC_KEY_COUNT) % CALC_KEY_COUNT;
+            dirty = true;
         }
 
         if (ev & ENCODER_EVENT_SW_SHORT) {
-            int n = 0;
-            const calc_token_t *tokens = tokens_for(s_mode, &n);
-            if (s_idx >= 0 && s_idx < n) {
-                calc_activate(&tokens[s_idx]);
-            }
+            calc_activate(&k_keys[s_sel]);
             dirty = true;
         }
 
