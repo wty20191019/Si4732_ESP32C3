@@ -21,13 +21,18 @@ extern "C" {
 #endif
 
 #define SETTINGS_NVS_NAMESPACE  "radio"
+#define SETTINGS_BAND_COUNT     4
 
 typedef struct {
     uint8_t  band;       /* si4732_band_t：0=FM 1=AM 2=SW 3=LW */
-    uint32_t freq_khz;   /* 当前频率，单位 kHz */
+    uint32_t freq_khz;   /* 当前频率，单位 kHz（= band_freq[band]） */
     uint8_t  volume;     /* 0~63 */
     bool     mute;       /* true = 静音 */
     uint8_t  bw;         /* SSB 带宽索引 0~5（1.2k/2.2k/3k/4k/500/1k） */
+
+    /* 每波段独立记忆：频率 + SSB 带宽 */
+    uint32_t band_freq[SETTINGS_BAND_COUNT];
+    uint8_t  band_bw[SETTINGS_BAND_COUNT];
 } radio_settings_t;
 
 /**

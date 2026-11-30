@@ -95,6 +95,10 @@ static volatile bool s_settings_dirty = false;
 static TickType_t s_settings_last_change = 0;
 static radio_settings_t s_boot_settings;
 
+/* 每波段独立记忆：当前运行值 */
+static uint32_t s_band_freq[SETTINGS_BAND_COUNT];
+static uint8_t s_band_bw[SETTINGS_BAND_COUNT];
+
 /* ============================ 工具函数 ============================ */
 
 static const char *band_name(si4732_band_t band)
@@ -354,6 +358,41 @@ static void note_activity(void)
     s_last_activity = xTaskGetTickCount();
 }
 
+/* 把当前波段/频率/带宽写进对应波段的记忆 */
+static void band_remember_current(void)
+{
+    const int b = (int)si4732_get_band();
+    if (b < 0 || b >= SETTINGS_BAND_COUNT) {
+        return;
+    }
+
+    const uint32_t f = si4732_get_frequency();
+    if (f != 0) {
+        s_band_freq[b] = f;
+    }
+    s_band_bw[b] = (uint8_t)si4732_ssb_get_bandwidth();
+}
+
+/* 切到新波段后，恢复该波段上次的频率和 SSB 带宽 */
+static void band_restore_freq(si4732_band_t band)
+{
+    uint32_t min_khz = 0, max_khz = 0, default_khz = 0;
+    si4732_band_info(band, &min_khz, &max_khz, NULL, &default_khz);
+
+    uint32_t f = s_band_freq[band];
+    if (f < min_khz || f > max_khz) {
+        f = default_khz;
+    }
+
+    if (s_band_bw[band] <= 5) {
+        (void)si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)s_band_bw[band]);
+    }
+
+    if (si4732_tune(f) != ESP_OK) {
+        (void)si4732_tune(default_khz);
+    }
+}
+
 static int s_status_fail = 0;
 
 static bool status_refresh(void)
@@ -422,6 +461,7 @@ static void adjust_frequency(int delta)
         }
 
         if (si4732_tune((uint32_t)freq) == ESP_OK) {
+            s_band_freq[si4732_get_band()] = (uint32_t)freq;
             settings_mark_dirty();
         }
     } else if (si4732_ssb_is_active()) {
@@ -465,7 +505,12 @@ static void adjust_band(int delta)
     }
 
     idx = (idx + ((delta > 0) ? 1 : count - 1)) % count;
+
+    /* 切波段前记住当前波段的频率/带宽；SSB 不记忆，切波段后强制关闭 */
+    band_remember_current();
+
     if (si4732_set_band(order[idx]) == ESP_OK) {
+        band_restore_freq(order[idx]);
         settings_mark_dirty();
     }
     s_step_idx = default_step_index();
@@ -480,6 +525,7 @@ static void adjust_bw(int delta)
         bw = 0;
     }
     (void)si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)bw);
+    s_band_bw[si4732_get_band()] = (uint8_t)bw;
     settings_mark_dirty();
 }
 
@@ -489,9 +535,11 @@ static void adjust_ssb(int delta)
 
     if (!si4732_ssb_is_active()) {
         if (si4732_get_band() == SI4732_BAND_FM) {
+            band_remember_current();
             if (si4732_set_band(SI4732_BAND_SW) != ESP_OK) {
                 return;
             }
+            band_restore_freq(SI4732_BAND_SW);
             settings_mark_dirty();
             s_step_idx = default_step_index();
         }
@@ -534,6 +582,7 @@ static void do_seek(bool up)
 
     ESP_LOGI(TAG, "自动搜台 %s ...", up ? "向上" : "向下");
     if (si4732_seek(up) == ESP_OK) {
+        s_band_freq[si4732_get_band()] = si4732_get_frequency();
         settings_mark_dirty();
         s_status_dirty = true;
         status_refresh();
@@ -564,23 +613,34 @@ static void radio_apply_boot_settings(void)
     s_muted = s_boot_settings.mute;
     (void)si4732_set_mute(s_muted);
 
-    /* 带宽是 SSB 设置，先写进驱动；SSB 本身保持关闭 */
-    if (s_boot_settings.bw > 5) {
-        s_boot_settings.bw = 0;
+    /* 装载每波段记忆 */
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        s_band_freq[i] = s_boot_settings.band_freq[i];
+        s_band_bw[i] = s_boot_settings.band_bw[i];
     }
-    (void)si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)s_boot_settings.bw);
 
     si4732_band_t band = (si4732_band_t)s_boot_settings.band;
-    uint32_t freq_khz = s_boot_settings.freq_khz;
-
-#if BOOT_ALWAYS_FM
-    band = SI4732_BAND_FM;
-    freq_khz = 101100;
-#endif
-
     if (band >= SI4732_BAND_COUNT) {
         band = SI4732_BAND_FM;
     }
+
+#if BOOT_ALWAYS_FM
+    band = SI4732_BAND_FM;
+#endif
+
+    uint32_t freq_khz = s_band_freq[band];
+
+    /* 带宽是 SSB 设置，先写进驱动；**SSB 本身必须保持关闭** */
+    uint8_t bw = s_band_bw[band];
+    if (bw > 5) {
+        bw = 0;
+    }
+    s_band_bw[band] = bw;
+    (void)si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)bw);
+
+#if BOOT_ALWAYS_FM
+    freq_khz = 101100;
+#endif
 
     if (si4732_set_band(band) != ESP_OK) {
         ESP_LOGW(TAG, "恢复波段 %s 失败", band_name(band));
@@ -594,6 +654,10 @@ static void radio_apply_boot_settings(void)
                  band_name(band), (unsigned long)default_khz);
         (void)si4732_tune(default_khz);
     }
+
+    /* 记录实际频率，并强制 SSB 关闭（SSB 不持久化） */
+    s_band_freq[band] = si4732_get_frequency();
+    (void)si4732_ssb_disable();
 
     /* 开机后按当前波段套用默认步进：FM 0.1MHz / SW 0.01MHz */
     s_step_idx = default_step_index();
@@ -612,13 +676,20 @@ static void radio_save_settings(void)
         return;
     }
 
-    const radio_settings_t s = {
+    band_remember_current();
+
+    radio_settings_t s = {
         .band = (uint8_t)si4732_get_band(),
         .freq_khz = si4732_get_frequency(),
         .volume = si4732_get_volume(),
         .mute = s_muted,
         .bw = (uint8_t)si4732_ssb_get_bandwidth(),
     };
+
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        s.band_freq[i] = s_band_freq[i];
+        s.band_bw[i] = s_band_bw[i];
+    }
 
     if (s.freq_khz == 0) {
         ESP_LOGW(TAG, "当前频率为 0，跳过本次设置保存");
@@ -1276,10 +1347,12 @@ static void console_set_band(si4732_band_t band)
         ESP_LOGW(TAG, "Si4732 尚未就绪");
         return;
     }
+    band_remember_current();
     if (si4732_set_band(band) != ESP_OK) {
         ESP_LOGE(TAG, "切换波段失败");
         return;
     }
+    band_restore_freq(band);
     settings_mark_dirty();
     status_refresh();
     console_print_status();
@@ -1294,10 +1367,12 @@ static void console_set_ssb(bool usb)
 
     if (si4732_get_band() == SI4732_BAND_FM) {
         ESP_LOGI(TAG, "SSB 需要 AM 波段，切换到 SW");
+        band_remember_current();
         if (si4732_set_band(SI4732_BAND_SW) != ESP_OK) {
             ESP_LOGE(TAG, "切换到 SW 失败");
             return;
         }
+        band_restore_freq(SI4732_BAND_SW);
         settings_mark_dirty();
     }
 
@@ -1440,6 +1515,7 @@ static void console_handle_line(char *line)
             return;
         }
         if (si4732_ssb_set_bandwidth((si4732_ssb_bandwidth_t)bw) == ESP_OK) {
+            s_band_bw[si4732_get_band()] = (uint8_t)bw;
             ESP_LOGI(TAG, "SSB 音频带宽索引 = %d", bw);
             settings_mark_dirty();
             status_refresh();
@@ -1465,6 +1541,7 @@ static void console_handle_line(char *line)
     if (!strcmp(line, "+") || !strcmp(line, "seek+")) {
         if (s_radio_ready) {
             (void)si4732_seek(true);
+            s_band_freq[si4732_get_band()] = si4732_get_frequency();
             settings_mark_dirty();
             status_refresh();
             console_print_status();
@@ -1474,6 +1551,7 @@ static void console_handle_line(char *line)
     if (!strcmp(line, "-") || !strcmp(line, "seek-")) {
         if (s_radio_ready) {
             (void)si4732_seek(false);
+            s_band_freq[si4732_get_band()] = si4732_get_frequency();
             settings_mark_dirty();
             status_refresh();
             console_print_status();
@@ -1502,10 +1580,12 @@ static void console_handle_line(char *line)
             ESP_LOGW(TAG, "Si4732 尚未就绪");
             return;
         }
+        band_remember_current();
         if (si4732_set_band(band) != ESP_OK || si4732_tune(freq) != ESP_OK) {
             ESP_LOGE(TAG, "调谐失败");
             return;
         }
+        s_band_freq[band] = freq;
         settings_mark_dirty();
         s_status_dirty = true;
         status_refresh();

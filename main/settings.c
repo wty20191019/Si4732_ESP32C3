@@ -1,8 +1,12 @@
 #include "settings.h"
 
+#include <stdio.h>
+
 #include "esp_err.h"
 #include "esp_log.h"
 #include "nvs.h"
+
+#include "si4732.h"
 
 static const char *TAG = "SETTINGS";
 
@@ -16,13 +20,29 @@ static const char *TAG = "SETTINGS";
 #define SETTINGS_DEFAULT_FREQ_KHZ   101100      /* 101.1 MHz */
 #define SETTINGS_DEFAULT_VOLUME     30
 
+/* 各波段默认频率（kHz） */
+static const uint32_t k_default_freq[SETTINGS_BAND_COUNT] = {
+    101100,  /* FM 101.1 MHz */
+    1000,    /* MW 1000 kHz */
+    9700,    /* SW 9.7 MHz */
+    200,     /* LW 200 kHz */
+};
+
+static const uint8_t k_default_bw[SETTINGS_BAND_COUNT] = { 2, 2, 2, 2 };
+
 void settings_defaults(radio_settings_t *s)
 {
     s->band = SETTINGS_DEFAULT_BAND;
-    s->freq_khz = SETTINGS_DEFAULT_FREQ_KHZ;
     s->volume = SETTINGS_DEFAULT_VOLUME;
     s->mute = false;
-    s->bw = 2;   /* 3kHz，与参考工程 SSB 默认带宽一致 */
+
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        s->band_freq[i] = k_default_freq[i];
+        s->band_bw[i] = k_default_bw[i];
+    }
+
+    s->freq_khz = s->band_freq[s->band];
+    s->bw = s->band_bw[s->band];
 }
 
 bool settings_load(radio_settings_t *s)
@@ -33,17 +53,20 @@ bool settings_load(radio_settings_t *s)
     }
 
     uint8_t band = s->band;
-    uint32_t freq = s->freq_khz;
+    uint32_t legacy_freq = s->freq_khz;
     uint8_t volume = s->volume;
     uint8_t mute = s->mute ? 1 : 0;
-    uint8_t bw = s->bw;
+    uint8_t legacy_bw = s->bw;
     bool found = false;
+    bool legacy_freq_found = false;
+    bool legacy_bw_found = false;
 
     if (nvs_get_u8(handle, KEY_BAND, &band) == ESP_OK) {
         found = true;
     }
-    if (nvs_get_u32(handle, KEY_FREQ, &freq) == ESP_OK) {
+    if (nvs_get_u32(handle, KEY_FREQ, &legacy_freq) == ESP_OK) {
         found = true;
+        legacy_freq_found = true;
     }
     if (nvs_get_u8(handle, KEY_VOLUME, &volume) == ESP_OK) {
         found = true;
@@ -51,36 +74,85 @@ bool settings_load(radio_settings_t *s)
     if (nvs_get_u8(handle, KEY_MUTE, &mute) == ESP_OK) {
         found = true;
     }
-    if (nvs_get_u8(handle, KEY_BW, &bw) == ESP_OK) {
+    if (nvs_get_u8(handle, KEY_BW, &legacy_bw) == ESP_OK) {
         found = true;
+        legacy_bw_found = true;
+    }
+
+    uint32_t band_freq[SETTINGS_BAND_COUNT];
+    uint8_t band_bw[SETTINGS_BAND_COUNT];
+    bool freq_key_found[SETTINGS_BAND_COUNT];
+    bool bw_key_found[SETTINGS_BAND_COUNT];
+
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        char key[8];
+
+        snprintf(key, sizeof(key), "f%d", i);
+        band_freq[i] = k_default_freq[i];
+        freq_key_found[i] = (nvs_get_u32(handle, key, &band_freq[i]) == ESP_OK);
+        if (freq_key_found[i]) {
+            found = true;
+        }
+
+        snprintf(key, sizeof(key), "b%d", i);
+        band_bw[i] = k_default_bw[i];
+        bw_key_found[i] = (nvs_get_u8(handle, key, &band_bw[i]) == ESP_OK);
+        if (bw_key_found[i]) {
+            found = true;
+        }
     }
 
     nvs_close(handle);
 
-    /* 简单合法性检查，避免 NVS 里的旧数据把芯片设到非法范围 */
-    if (band >= 4) {
+    /* 简单合法性检查 */
+    if (band >= SETTINGS_BAND_COUNT) {
         band = SETTINGS_DEFAULT_BAND;
     }
     if (volume > 63) {
         volume = SETTINGS_DEFAULT_VOLUME;
     }
-    if (bw > 5) {
-        bw = 0;
+
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        uint32_t min_khz = 0, max_khz = 0, default_khz = 0;
+        si4732_band_info((si4732_band_t)i, &min_khz, &max_khz, NULL, &default_khz);
+
+        if (band_freq[i] < min_khz || band_freq[i] > max_khz) {
+            band_freq[i] = default_khz;
+        }
+        if (band_bw[i] > 5) {
+            band_bw[i] = k_default_bw[i];
+        }
     }
-    if (freq == 0) {
-        freq = SETTINGS_DEFAULT_FREQ_KHZ;
+
+    /* 旧版本只存了一个 freq/bw：迁移到当前波段 */
+    if (legacy_freq_found && !freq_key_found[band]) {
+        uint32_t min_khz = 0, max_khz = 0;
+        si4732_band_info((si4732_band_t)band, &min_khz, &max_khz, NULL, NULL);
+        if (legacy_freq >= min_khz && legacy_freq <= max_khz) {
+            band_freq[band] = legacy_freq;
+        }
+    }
+    if (legacy_bw_found && !bw_key_found[band] && legacy_bw <= 5) {
+        band_bw[band] = legacy_bw;
     }
 
     s->band = band;
-    s->freq_khz = freq;
     s->volume = volume;
     s->mute = (mute != 0);
-    s->bw = bw;
+    for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+        s->band_freq[i] = band_freq[i];
+        s->band_bw[i] = band_bw[i];
+    }
+    s->freq_khz = s->band_freq[band];
+    s->bw = s->band_bw[band];
 
     if (found) {
-        ESP_LOGI(TAG, "读取设置: band=%u freq=%lukHz vol=%u mute=%d bw=%u",
-                 (unsigned)s->band, (unsigned long)s->freq_khz,
-                 (unsigned)s->volume, (int)s->mute, (unsigned)s->bw);
+        ESP_LOGI(TAG, "读取设置: band=%u vol=%u mute=%d", (unsigned)s->band,
+                 (unsigned)s->volume, (int)s->mute);
+        for (int i = 0; i < SETTINGS_BAND_COUNT; i++) {
+            ESP_LOGI(TAG, "  波段 %d: %lukHz，BW=%u", i,
+                     (unsigned long)s->band_freq[i], (unsigned)s->band_bw[i]);
+        }
     }
     return found;
 }
@@ -105,6 +177,19 @@ bool settings_save(const radio_settings_t *s)
     if (err == ESP_OK) {
         err = nvs_set_u8(handle, KEY_BW, s->bw);
     }
+
+    for (int i = 0; i < SETTINGS_BAND_COUNT && err == ESP_OK; i++) {
+        char key[8];
+
+        snprintf(key, sizeof(key), "f%d", i);
+        err = nvs_set_u32(handle, key, s->band_freq[i]);
+
+        if (err == ESP_OK) {
+            snprintf(key, sizeof(key), "b%d", i);
+            err = nvs_set_u8(handle, key, s->band_bw[i]);
+        }
+    }
+
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }
