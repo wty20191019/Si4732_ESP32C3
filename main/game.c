@@ -11,6 +11,7 @@
 #include "encoder.h"
 #include "oled_display.h"
 #include "survivor.h"
+#include "calc.h"
 
 /* ============================ 公共 ============================ */
 
@@ -572,12 +573,13 @@ static game_result_t tetris_run(void)
 
 /* ============================ 菜单 ============================ */
 
-#define MENU_COUNT 4
+#define MENU_COUNT 5
 
 static const char *const s_menu_items[MENU_COUNT] = {
     "Snake",
     "Tetris",
     "Survivor",
+    "Calculator",
     "Exit",
 };
 
@@ -585,11 +587,11 @@ static void menu_render(u8g2_t *u, int sel)
 {
     u8g2_ClearBuffer(u);
     u8g2_SetFont(u, u8g2_font_6x10_tf);
-    u8g2_DrawStr(u, 0, 9, "GAMES");
+    u8g2_DrawStr(u, 0, 9, "GAMES & TOOLS");
     u8g2_DrawHLine(u, 0, 12, 128);
 
     for (int i = 0; i < MENU_COUNT; i++) {
-        const uint8_t y = (uint8_t)(24 + i * 10);
+        const uint8_t y = (uint8_t)(21 + i * 9);
         if (i == sel) {
             u8g2_DrawStr(u, 2, y, ">");
         }
@@ -648,7 +650,8 @@ void game_run(void)
         switch (sel) {
         case 0:  exit = (snake_run() == GAME_EXIT);  break;
         case 1:  exit = (tetris_run() == GAME_EXIT); break;
-        default: exit = survivor_run();              break;
+        case 2:  exit = survivor_run();              break;
+        default: exit = calc_run();                  break;
         }
 
         if (exit) {

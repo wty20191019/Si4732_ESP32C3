@@ -4,7 +4,7 @@
 工程结构从 ESP32-C3 传感器采集模板复制而来，已裁掉 IMU / 温湿度 / 气压计 /
 WiFi 网页 / CSV 日志等模块，替换为 Si4732 收音链路。
 
-> 当前阶段：**骨架 + 基础收音 + SSB（USB/LSB）**。
+> 当前阶段：**骨架 + 基础收音 + SSB + 工具菜单（游戏 / 科学计算器）**。
 > Si4732 驱动（复位、上电、REFCLK、调谐、搜台、音量、状态读取、SSB 补丁）
 > 已实现；应用层（OLED 页面、编码器交互、串口命令）是可用但精简的骨架，
 > 后续按“待办路线”继续补功能。
@@ -128,7 +128,12 @@ Si4732-A10/
 ├─ partitions-4MiB.csv         # 4MB Flash：应用分区 3MB
 ├─ main/
 │  ├─ main.c                   # app_main + radio/ui/console/led 任务 + UI
-│  └─ settings.c/h             # NVS 设置持久化（每波段频率/带宽、音量/静音）
+│  ├─ settings.c/h             # NVS 设置持久化（每波段频率/带宽、音量/静音）
+│  ├─ game.c                   # 游戏/工具菜单 + Snake/Tetris
+│  ├─ survivor.c               # 星舰幸存者
+│  ├─ calc.c/h                 # 科学计算器（三格轮盘 + MODE）
+│  ├─ tinyexpr.c/h             # 表达式求值库（Zlib，第三方）
+│  └─ rds.c/h                  # RDS 解析
 ├─ components/
 │  ├─ BSP/                     # 板级支持
 │  │  ├─ board/board.h         # 引脚映射（唯一改引脚的地方）
@@ -141,7 +146,9 @@ Si4732-A10/
 │  ├─ radio/
 │  │  └─ si4732/               # Si4732 驱动（AN332 命令层 + SSB 补丁）
 ├─ docs/
-│  └─ hardware.jpg             # 硬件实物照片（README 引用）
+│  ├─ hardware.jpg             # 硬件实物照片（README 引用）
+│  ├─ manual-notes.md          # Si4732/AN332/RDS 手册笔记
+│  └─ calculator-notes.md      # 计算器开源方案参考与取舍
 ├─ tools/gen_cpp_properties.ps1
 └─ .vscode/                    # IntelliSense 配置
 ```
@@ -304,13 +311,14 @@ SET
 
 ### 小游戏
 
-按住编码器按键 **5 秒**进入游戏菜单（收音机没就绪也能进）：
+按住编码器按键 **5 秒**进入游戏/工具菜单（收音机没就绪也能进）：
 
 ```
-GAMES
+GAMES & TOOLS
 > Snake
   Tetris
   Survivor
+  Calculator
   Exit
 ROTATE  SHORT:OK  5s:EXIT
 ```
@@ -321,7 +329,60 @@ ROTATE  SHORT:OK  5s:EXIT
 | **贪吃蛇 Snake** | 旋转转向（每个移动周期只能转一次），短按暂停/继续，长按回菜单 |
 | **俄罗斯方块 Tetris** | 旋转左右移动，短按旋转方块，长按硬降；游戏结束时短按重开、长按回菜单 |
 | **星舰幸存者 Survivor** | 旋转**水平移动**，短按**冲刺**，升级时旋转选卡、短按确认；长按回菜单 |
+| **计算器 Calculator** | 旋转选令牌，短按插入/执行，长按回菜单；按住 5 秒直接收音机 |
 | 任意位置 | 按住 5 秒直接退出游戏，回到收音机 |
+
+### 科学计算器
+
+参考开源方案：
+
+- **RotaryCalbasic**：旋钮 + 三格轮盘 + MODE 分页 + tinyexpr 求值；
+- **TinyExpr**（Zlib License，源码 `main/tinyexpr.c`）：中缀表达式解析，支持函数、括号、幂、阶乘、排列组合；
+- 原版 RotaryCalbasic 用第二个 ADC 按键切模式；本机只有编码器按键，所以改成 **MODE 令牌**。
+
+```
+┌────────────────────────────┐
+│ 12+3*4                     │  ← 表达式（超长显示末尾）
+│ = 24                       │  ← 按 = 后的结果
+├────────────────────────────┤
+│           8                │  ← 上一个令牌
+│ ███████ 9 ███████████████  │  ← 当前令牌（反白）
+│           7                │  ← 下一个令牌
+│ NUM DEG M       HOLD:BACK  │
+└────────────────────────────┘
+```
+
+| 操作 | 功能 |
+|---|---|
+| 旋转 | 在“上一项 / 当前项 / 下一项”轮盘中选择令牌 |
+| 短按 | 插入当前令牌，或执行 `=` / `DEL` / `C` / `MODE` / `DEG` / `M±` |
+| 长按 1 秒 | 返回游戏菜单 |
+| 按住 5 秒 | 直接退回收音机 |
+
+**四个模式（`MODE` 令牌循环切换）：**
+
+| 模式 | 令牌 |
+|---|---|
+| `NUM` | `0-9 . E Ans (-)` |
+| `OPS` | `+ - * / ^ ( ) , mod = DEL C` |
+| `FUNC` | `sin cos tan sin-1 cos-1 tan-1 sinh cosh tanh sinh-1 cosh-1 tanh-1 log ln sqrt cbrt abs exp x^2 x^3 x^-1 n! nPr nCr pi e DEG` |
+| `MEM` | `M+ M- MR MC Ans` |
+
+**按键行为（对标 Casio 线性输入）：**
+
+- `sin/cos/tan` 按当前 `DEG/RAD` 解释，`sin-1/cos-1/tan-1` 也按当前角度制返回；
+- `DEG` 令牌在角度制 / 弧度制之间切换，状态行显示 `DEG` 或 `RAD`；
+- `log` 是常用对数（底 10），`ln` 是自然对数；
+- `x^2 / x^3 / x^-1` 直接插入 `^2 / ^3 / ^-1`；
+- `n!` 插入 `fac(`，`nPr` 插入 `npr(`，`nCr` 插入 `ncr(`，用逗号分隔参数，例如 `npr(5,2)`；
+- `Ans` 是上一次 `=` 的结果，`M` 是内存；`M+ / M-` 把当前值（表达式有效时）累加到内存，`MR` 插入 `M`，`MC` 清零；
+- 按完 `=` 再按数字 → 开始新表达式；按运算符 → 自动用 `Ans` 继续算；
+- 按 `=` 时自动补齐未闭合的右括号（Casio 习惯）；
+- 出错时显示 `ERR @n`（n 为出错字符位置）或 `MATH ERR`；
+- 结果用 `%.10g` 显示，绝对值 ≥1e10 或 <1e-9 时自动转科学计数法。
+
+> 计算器是**线性输入**，不是 Casio 的 Natural-V.P.A.M. 自然书写显示；复数、矩阵、统计、方程求解、单位换算、DMS 暂未实现。
+
 
 **星舰幸存者机制：**
 
