@@ -20,7 +20,7 @@
 
 // LED 亮度百分比（0~100），只影响“点亮”时的亮度，不改变闪烁节奏。
 // 觉得太亮就调小，例如 5 / 10 / 20。
-#define LED_BRIGHTNESS_PERCENT  10
+#define LED_BRIGHTNESS_PERCENT  20
 
 // 初始化 LED（LEDC PWM，默认熄灭）
 void led_init(void);

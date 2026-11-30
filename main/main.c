@@ -32,8 +32,8 @@ static const char *TAG = "app";
 #define UI_TASK_PERIOD_MS       20      /* UI 任务轮询周期 */
 #define RADIO_POLL_MS           1000    /* 状态轮询周期：RSSI/SNR 每秒刷新 */
 #define SETTINGS_SAVE_DELAY_MS  2000
-#define LED_BLINK_PERIOD_MS     5000   // 每 5 秒闪一次
-#define LED_ON_MS               500    // 每次亮 0.5 秒
+#define LED_BLINK_PERIOD_MS     1000   // 每 1 秒闪一次
+#define LED_ON_MS               100    // 每次亮 0.1 秒
 #define RADIO_RETRY_MS          2000
 #define OLED_RETRY_MS           2000
 #define OLED_SLEEP_MS           30000   /* 30 秒无操作后关屏省电 */
