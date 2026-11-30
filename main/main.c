@@ -101,11 +101,10 @@ static uint32_t s_band_freq[SETTINGS_BAND_COUNT];
 static uint8_t s_band_bw[SETTINGS_BAND_COUNT];
 
 /* SET 页 / AGC / 天线电容 */
-#define SET_ITEMS 5
+#define SET_ITEMS 4
 enum {
-    SET_AGC = 0,
-    SET_AGCR,
-    SET_AMBW,
+    SET_AGC = 0,    /* OFF / FAST / NORM / SLOW */
+    SET_AMFIL,      /* AM 信道滤波 */
     SET_ANTCAP,
     SET_SCAN,
 };
@@ -113,6 +112,7 @@ enum {
 static const uint16_t k_agc_attack[3] = { 2, 4, 8 };
 static const uint16_t k_agc_release[3] = { 96, 140, 200 };
 static const char *const k_agc_rate_name[3] = { "FAST", "NORMAL", "SLOW" };
+static const char *const k_agc_mode_name[4] = { "OFF", "FAST", "NORM", "SLOW" };
 static const char *const k_am_bw_name[7] = { "6k", "4k", "3k", "2k", "1k", "1.8k", "2.5k" };
 
 static uint8_t s_agc_on;
@@ -660,18 +660,31 @@ static void adjust_bw(int delta)
 }
 
 /* SET 页：旋转改当前选项的值 */
+/* AGC 的 4 个档位：0=OFF，1=FAST，2=NORM，3=SLOW */
+static uint8_t agc_mode_get(void)
+{
+    return s_agc_on ? (uint8_t)(s_agc_rate + 1) : 0;
+}
+
+static void agc_mode_set(uint8_t mode)
+{
+    if (mode == 0) {
+        s_agc_on = 0;
+    } else {
+        s_agc_on = 1;
+        s_agc_rate = (uint8_t)(mode - 1);
+    }
+}
+
 static void adjust_set_value(int delta)
 {
     const bool fm = (si4732_get_band() == SI4732_BAND_FM);
 
     switch (s_set_idx) {
     case SET_AGC:
-        s_agc_on = (delta > 0) ? 1 : 0;
+        agc_mode_set((uint8_t)((agc_mode_get() + ((delta > 0) ? 1 : 3)) % 4));
         break;
-    case SET_AGCR:
-        s_agc_rate = (uint8_t)((s_agc_rate + ((delta > 0) ? 1 : 2)) % 3);
-        break;
-    case SET_AMBW:
+    case SET_AMFIL:
         s_am_bw = (uint8_t)((s_am_bw + ((delta > 0) ? 1 : 6)) % 7);
         break;
     case SET_ANTCAP: {
@@ -1238,13 +1251,12 @@ static void render_rds_page(u8g2_t *u)
 
 static void render_set_page(u8g2_t *u)
 {
-    static const int left_items[3] = { SET_AGC, SET_AMBW, SET_SCAN };
-    static const int right_items[3] = { SET_AGCR, SET_ANTCAP, -1 };
-    static const char *const rate_short[3] = { "FAST", "NORM", "SLOW" };
+    static const int left_items[2] = { SET_AGC, SET_ANTCAP };
+    static const int right_items[2] = { SET_AMFIL, SET_SCAN };
 
     u8g2_SetFont(u, u8g2_font_6x10_tf);
 
-    for (int row = 0; row < 3; row++) {
+    for (int row = 0; row < 2; row++) {
         const uint8_t y = (uint8_t)(42 + row * 10);
 
         for (int col = 0; col < 2; col++) {
@@ -1252,41 +1264,33 @@ static void render_set_page(u8g2_t *u)
             const uint8_t x = (col == 0) ? 0 : 64;
             char cell[16];
 
-            if (item < 0) {
-                /* 第 3 行右侧显示 SSB 带宽（只读，BW 字段里改） */
-                snprintf(cell, sizeof(cell), "SSB  %s",
-                         bw_text((uint8_t)si4732_ssb_get_bandwidth()));
-            } else {
-                switch (item) {
-                case SET_AGC:
-                    snprintf(cell, sizeof(cell), "AGC  %s", s_agc_on ? "ON" : "OFF");
-                    break;
-                case SET_AGCR:
-                    snprintf(cell, sizeof(cell), "RATE %s", rate_short[s_agc_rate]);
-                    break;
-                case SET_AMBW:
-                    snprintf(cell, sizeof(cell), "AM   %s", k_am_bw_name[s_am_bw]);
-                    break;
-                case SET_ANTCAP:
-                    if (s_antcap_manual) {
-                        snprintf(cell, sizeof(cell), "CAP  %u", (unsigned)s_antcap_value);
-                    } else {
-                        snprintf(cell, sizeof(cell), "CAP  AUTO");
-                    }
-                    break;
-                default:
-                    if (s_scan_active) {
-                        snprintf(cell, sizeof(cell), "SCAN %d", (int)s_scan_cap);
-                    } else {
-                        snprintf(cell, sizeof(cell), "SCAN >");
-                    }
-                    break;
+            switch (item) {
+            case SET_AGC:
+                snprintf(cell, sizeof(cell), "AGC  %s",
+                         k_agc_mode_name[agc_mode_get()]);
+                break;
+            case SET_AMFIL:
+                snprintf(cell, sizeof(cell), "AMFIL %s", k_am_bw_name[s_am_bw]);
+                break;
+            case SET_ANTCAP:
+                if (s_antcap_manual) {
+                    snprintf(cell, sizeof(cell), "CAP  %u", (unsigned)s_antcap_value);
+                } else {
+                    snprintf(cell, sizeof(cell), "CAP  AUTO");
                 }
+                break;
+            default:
+                if (s_scan_active) {
+                    snprintf(cell, sizeof(cell), "SCAN %d", (int)s_scan_cap);
+                } else {
+                    snprintf(cell, sizeof(cell), "SCAN >");
+                }
+                break;
             }
 
             u8g2_DrawStr(u, x, y, cell);
 
-            if (item >= 0 && s_field == FIELD_SET && s_set_idx == item) {
+            if (s_field == FIELD_SET && s_set_idx == item) {
                 u8g2_SetDrawColor(u, 2);
                 if (s_editing) {
                     u8g2_DrawBox(u, x, (uint8_t)(y - 8), 64, 10);

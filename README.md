@@ -249,24 +249,26 @@ idf.py -p COM21 flash monitor # Ctrl+] 退出
 - `BFO`：旋转 ±10 Hz
 - **按住 5 秒**：进入游戏菜单（收音机没就绪也可以进）
 
-### SET 设置页（AGC / 带宽 / 天线电容）
+### SET 设置页（AGC / AM 滤波 / 天线电容）
 
 旋转到 `SET` 字段后：
 
 ```
 SET
-> AGC  ON      RATE NORM
-  AM   3k      CAP  AUTO
-  SCAN >       SSB  3k
+> AGC  NORM    AMFIL 3k
+  CAP  AUTO    SCAN >
 ```
 
 - 未编辑：旋转选择设置项；**从 `SCAN` 继续向前 / 从 `AGC` 继续向后会翻到相邻页**（`SET → FREQ`、`SET → RDS`），所有页面构成一个循环
 - 未编辑短按：进入编辑；`SCAN` 项短按直接开始扫描
 - 编辑中：旋转修改值，短按退出编辑
 - **长按**：快速退出 SET 页，回到 `FREQ`
-- `AGC`：ON / OFF
-- `RATE`：FAST（2/96ms）/ NORM（4/140ms）/ SLOW（8/200ms）
-- `AM`：6k / 4k / 3k / 2k / 1k / 1.8k / 2.5k（仅 AM/SW/LW 生效）
+- `AGC`：**OFF / FAST / NORM / SLOW** 四档合一
+  - FAST：启动 2ms / 释放 96ms
+  - NORM：启动 4ms / 释放 140ms
+  - SLOW：启动 8ms / 释放 200ms
+- `AMFIL`：6k / 4k / 3k / 2k / 1k / 1.8k / 2.5k（AM 信道滤波，仅 AM/SW/LW 生效）
+  - 注意：主页 `BW` 是 **SSB 音频带宽**，和 `AMFIL` 不是同一个设置
 - `CAP`：AUTO 或手动值（FM 1~191，MW/LW 1~143）
 - `SCAN`：当前频率不变，粗扫 → 峰值附近细扫，按 `RSSI×2 + SNR×3` 选最佳值，**自动应用并保存 NVS**
   - 扫描时状态行显示 `SCAN 45/191 B57`
